@@ -7,7 +7,8 @@ const
   BoundAlpha* = 1'u8
   BoundBeta*  = 2'u8
 
-  EntriesPerCluster* = 3
+  EntriesPerCluster* = 4
+  ClusterAlign*      = 64
 
   NoEval* = 32767'i16
   TtAgeWeight*  = 2
@@ -19,10 +20,16 @@ type
     data*: uint64
 
   TTCluster* = object
-    entries*: array[EntriesPerCluster, TTEntry]
+    entries* {.align(ClusterAlign).}: array[EntriesPerCluster, TTEntry]
+
+static:
+  doAssert sizeof(TTEntry) == 16
+  doAssert sizeof(TTCluster) == 64
+  doAssert alignof(TTCluster) == ClusterAlign
 
 var
   ttTable*:      ptr UncheckedArray[TTCluster] = nil
+  ttRawAlloc:    pointer = nil
   ttClusters*:   uint64 = 0
   ttGeneration*: uint8  = 0
   ttBytes:       int  = 0
@@ -84,10 +91,13 @@ func unpackData*(data: uint64, move: var Move, score: var int16,
   eval       = cast[int16](uint16(data shr 48))
 
 proc freeTT*() =
-  if ttTable != nil:
-    if ttFromOs: osFree(ttTable, ttBytes)
-    else: deallocShared(ttTable)
-    ttTable = nil
+  if ttFromOs:
+    if ttTable != nil: osFree(ttTable, ttBytes)
+  elif ttRawAlloc != nil:
+    deallocShared(ttRawAlloc)
+  ttTable = nil
+  ttRawAlloc = nil
+  ttClusters = 0
   ttBytes = 0
   ttFromOs = false
 
@@ -95,7 +105,6 @@ proc initTT*(sizeMB: int) =
   freeTT()
 
   if sizeMB <= 0:
-    ttClusters = 0
     return
 
   let clusterSize = uint64(sizeof(TTCluster))
@@ -109,11 +118,23 @@ proc initTT*(sizeMB: int) =
 
   # OS huge pages first
   let mem = osAlloc(ttBytes)
-  if mem != nil:
+  if mem != nil and (cast[uint](mem) and uint(ClusterAlign - 1)) == 0'u:
     ttTable = cast[ptr UncheckedArray[TTCluster]](mem)
+    ttRawAlloc = nil
     ttFromOs = true
   else:
-    ttTable = cast[ptr UncheckedArray[TTCluster]](allocShared0(ttBytes))
+    if mem != nil:
+      osFree(mem, ttBytes)
+    let raw = allocShared0(ttBytes + ClusterAlign - 1)
+    if raw != nil:
+      let aligned = (cast[uint](raw) + uint(ClusterAlign - 1)) and not uint(ClusterAlign - 1)
+      ttTable = cast[ptr UncheckedArray[TTCluster]](aligned)
+      ttRawAlloc = raw
+    else:
+      ttTable = nil
+      ttRawAlloc = nil
+      ttClusters = 0
+      ttBytes = 0
     ttFromOs = false
     hugePagesActive = false
 
