@@ -225,6 +225,11 @@ proc storeTT*(key: uint64, move: Move, score: int16, depth: int8,
                     newDepth > oldDepth - TtKeepMargin
     if not overwrite: return
 
-  let dataVal = packData(move, storedScore, depth, bound, ttGeneration, eval, ttPv)
+  let finalMove = if matched and move == NullMove:
+    Move(uint16(cluster.entries[target].data and 0xFFFF'u64))
+  else:
+    move
+
+  let dataVal = packData(finalMove, storedScore, depth, bound, ttGeneration, eval, ttPv)
   cluster.entries[target].data = dataVal
   cluster.entries[target].key  = key xor dataVal
