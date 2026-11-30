@@ -22,7 +22,7 @@ const
   IirMinDepth* = 4
   IirShallowTtMinDepth* = 8
   IirShallowTtMargin* = 3
-  IirShallowTtReductionNum* = 2
+  IirShallowTtReductionNum* = 1
   # Singular Extension
   SeMinDepth* = 7
   SeDepthOffset* = 3
