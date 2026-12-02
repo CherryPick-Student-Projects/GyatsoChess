@@ -232,6 +232,10 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       hasTT and ttDepth < depth - IirShallowTtMargin:
     depth -= IirShallowTtReductionNum
 
+  if pvNode and ply > 0 and depth >= IirPvNoTtMinDepth and not hasTT and
+      not inCheck and not isSingularSearch:
+    depth -= IirPvNoTtReduction
+
   if depth <= 0:
     return qSearch(b, alpha, beta, ply, info, stack)
 
