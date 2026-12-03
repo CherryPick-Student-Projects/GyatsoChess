@@ -372,9 +372,8 @@ proc refreshThreatAccumulator*(net: ptr NNUENetwork, position: ThreatPosition,
     zero.data = default(array[HL, int16])
     net.applyThreatRows(addr features[0], addr features[0], count, 0, zero, acc)
 
-proc applyThreatDiff(net: ptr NNUENetwork, before, after: ThreatPosition,
+proc applyThreatDiff(net: ptr NNUENetwork, diff: ThreatDiff,
                      prev, curr: var Accumulator, perspective: Color) {.inline, gcsafe.} =
-    let diff = collectThreatDiff(before, after)
     net.applyThreatRows(addr diff.adds.indices[perspective][0],
         addr diff.subs.indices[perspective][0],
         diff.adds.count[perspective], diff.subs.count[perspective], prev, curr)
@@ -390,22 +389,18 @@ proc refreshState*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
 
 proc forward*(net: ptr NNUENetwork, stmAcc, nstmAcc,
               stmThreat, nstmThreat: var Accumulator): int {.inline.} =
-    var combinedStm {.noinit.}: Accumulator
-    var combinedNstm {.noinit.}: Accumulator
-    for i in 0..<HL:
-        combinedStm.data[i] = stmAcc.data[i] +% stmThreat.data[i]
-        combinedNstm.data[i] = nstmAcc.data[i] +% nstmThreat.data[i]
     var pairwise {.noinit.}: array[HL, uint8]
     var l1Sums {.noinit.}: array[L2_SIZE, int32]
     when defined(avx512) or defined(avx2) or defined(neon) or defined(arm64) or defined(aarch64):
         var blocks {.noinit.}: array[HL div 4, uint16]
-        let nnzCount = simd.gyatsoPairwiseNnz(addr combinedStm.data[0], addr combinedNstm.data[0],
-            addr pairwise[0], addr blocks[0],
+        let nnzCount = simd.gyatsoPairwiseNnz(addr stmAcc.data[0], addr nstmAcc.data[0],
+            addr stmThreat.data[0], addr nstmThreat.data[0], addr pairwise[0], addr blocks[0],
             addr NNUE_NNZ_INDEX_LUT[0][0], addr NNUE_NNZ_COUNT_LUT[0])
         simd.gyatsoMultilayerL1Blocks(addr pairwise[0], addr net.l1Weight[0][0][0],
             addr l1Sums[0], addr blocks[0], nnzCount)
     else:
-        simd.gyatsoPairwise(addr combinedStm.data[0], addr combinedNstm.data[0], addr pairwise[0])
+        simd.gyatsoPairwise(addr stmAcc.data[0], addr nstmAcc.data[0],
+            addr stmThreat.data[0], addr nstmThreat.data[0], addr pairwise[0])
         simd.gyatsoMultilayerL1(addr pairwise[0], addr net.l1Weight[0][0][0],
             addr l1Sums[0], addr NNUE_NNZ_INDEX_LUT[0][0], addr NNUE_NNZ_COUNT_LUT[0])
     when defined(nnueStats):
@@ -457,27 +452,54 @@ proc updateAccumulator(net: ptr NNUENetwork, board: Board, state: var NNUEState,
         inc j
         state.accFlags[p][j] = AccComputed
 
-proc updateThreatAccumulator(net: ptr NNUENetwork, state: var NNUEState,
-                             p: Color) {.inline, gcsafe.} =
+proc updateThreatAccumulators(net: ptr NNUENetwork,
+                              state: var NNUEState) {.inline, gcsafe.} =
     let n = state.current
-    if (state.threatFlags[p][n] and AccComputed) != 0:
-        return
-    if (state.threatFlags[p][n] and AccNeedsRefresh) != 0:
-        net.refreshThreatAccumulator(state.threatPosition[n], state.threatAcc[p][n], p)
-        state.threatFlags[p][n] = AccComputed
-        return
-    var j = n - 1
-    while (state.threatFlags[p][j] and AccComputed) == 0:
-        dec j
-    while j < n:
-        let next = j + 1
-        if (state.threatFlags[p][next] and AccNeedsRefresh) != 0:
-            net.refreshThreatAccumulator(state.threatPosition[next], state.threatAcc[p][next], p)
+    var start: array[Color, int]
+    for p in [White, Black]:
+        if (state.threatFlags[p][n] and AccComputed) != 0:
+            start[p] = n
+        elif (state.threatFlags[p][n] and AccNeedsRefresh) != 0:
+            net.refreshThreatAccumulator(state.threatPosition[n], state.threatAcc[p][n], p)
+            state.threatFlags[p][n] = AccComputed
+            start[p] = n
         else:
-            net.applyThreatDiff(state.threatPosition[j], state.threatPosition[next],
-                state.threatAcc[p][j], state.threatAcc[p][next], p)
-        j = next
-        state.threatFlags[p][j] = AccComputed
+            var j = n - 1
+            while (state.threatFlags[p][j] and AccComputed) == 0:
+                dec j
+            start[p] = j
+
+    let first = if start[White] < start[Black]: start[White] else: start[Black]
+    for ply in first..<n:
+        let next = ply + 1
+        let updateWhite = ply >= start[White]
+        let updateBlack = ply >= start[Black]
+        let refreshWhite = updateWhite and
+            (state.threatFlags[White][next] and AccNeedsRefresh) != 0
+        let refreshBlack = updateBlack and
+            (state.threatFlags[Black][next] and AccNeedsRefresh) != 0
+
+        if refreshWhite:
+            net.refreshThreatAccumulator(state.threatPosition[next],
+                state.threatAcc[White][next], White)
+        if refreshBlack:
+            net.refreshThreatAccumulator(state.threatPosition[next],
+                state.threatAcc[Black][next], Black)
+
+        if (updateWhite and not refreshWhite) or (updateBlack and not refreshBlack):
+            let diff = collectThreatDiff(state.threatPosition[ply],
+                state.threatPosition[next])
+            if updateWhite and not refreshWhite:
+                net.applyThreatDiff(diff, state.threatAcc[White][ply],
+                    state.threatAcc[White][next], White)
+            if updateBlack and not refreshBlack:
+                net.applyThreatDiff(diff, state.threatAcc[Black][ply],
+                    state.threatAcc[Black][next], Black)
+
+        if updateWhite:
+            state.threatFlags[White][next] = AccComputed
+        if updateBlack:
+            state.threatFlags[Black][next] = AccComputed
 
 proc nnueEvaluate*(net: ptr NNUENetwork, board: Board, state: var NNUEState): int {.inline, gcsafe.} =
     let ply = state.current
@@ -485,8 +507,7 @@ proc nnueEvaluate*(net: ptr NNUENetwork, board: Board, state: var NNUEState): in
     let them = us.opposite()
     net.updateAccumulator(board, state, us)
     net.updateAccumulator(board, state, them)
-    net.updateThreatAccumulator(state, us)
-    net.updateThreatAccumulator(state, them)
+    net.updateThreatAccumulators(state)
     result = forward(net, state.acc[us][ply], state.acc[them][ply],
         state.threatAcc[us][ply], state.threatAcc[them][ply])
 
@@ -723,9 +744,9 @@ proc popNullMove*(state: var NNUEState) {.inline.} =
 
 proc verifyNNUE*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
     let ply = state.current
+    net.updateThreatAccumulators(state)
     for p in [White, Black]:
         net.updateAccumulator(board, state, p)
-        net.updateThreatAccumulator(state, p)
         var reference: Accumulator
         net.refreshAccumulator(board, reference, p)
         for i in 0..<HL:

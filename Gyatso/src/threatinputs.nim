@@ -31,8 +31,7 @@ type
 
 var
   threatTablesReady = false
-  threatBlockOffset: array[2, array[5, int]]
-  threatPieceSpan: array[2, array[5, int]]
+  threatAttackIndex: array[2, array[6, array[2, array[6, array[2, uint16]]]]]
   threatSquareOffset: array[2, array[5, array[64, int]]]
   threatRank: array[2, array[5, array[64, array[64, uint8]]]]
 
@@ -46,17 +45,25 @@ proc pieceAttacks(pt: PieceType, color: Color, sq: Square,
   of Queen: getQueenAttacks(sq, occupancy)
   else: Bitboard(0)
 
-proc threatAttackersTo(position: ThreatPosition, sq: Square,
-                       occupancy: Bitboard): Bitboard {.inline, gcsafe.}
+proc threatAttackersTo(sq: Square, occupancy: Bitboard,
+                       whitePawns, blackPawns, knights, bishops,
+                       rooks: Bitboard): Bitboard {.inline, gcsafe.}
 
 proc initThreatIndex*() =
   if threatTablesReady: return
+  for attackerSide in 0..<2:
+    for attackerOrd in 0..<6:
+      for victimSide in 0..<2:
+        for victimOrd in 0..<6:
+          for fromBelowTo in 0..<2:
+            threatAttackIndex[attackerSide][attackerOrd][victimSide][victimOrd][fromBelowTo] =
+              InvalidThreat
+
   var globalOffset = 0
   for relativeColor in 0..1:
     let color = Color(relativeColor)
     for ptOrd in 0..<5:
       let pt = PieceType(ptOrd)
-      threatBlockOffset[relativeColor][ptOrd] = globalOffset
       var pieceOffset = 0
       for fromIdx in 0..<64:
         threatSquareOffset[relativeColor][ptOrd][fromIdx] = pieceOffset
@@ -71,7 +78,20 @@ proc initThreatIndex*() =
           threatRank[relativeColor][ptOrd][fromIdx][toIdx] = uint8(belowCount)
         if not (pt == Pawn and fromSq.rank in [0, 7]):
           pieceOffset += emptyAttacks.popcount()
-      threatPieceSpan[relativeColor][ptOrd] = pieceOffset
+
+      for victimSide in 0..<2:
+        for victimOrd in 0..<6:
+          let victimMap = ThreatTargetMap[ptOrd][victimOrd]
+          if victimMap < 0: continue
+          let baseIndex = globalOffset +
+            (victimSide * ThreatTargetCount[ptOrd] + victimMap) * pieceOffset
+          for fromBelowTo in 0..<2:
+            let duplicateDirection = victimOrd == ptOrd and
+              (relativeColor != victimSide or ptOrd != Pawn.ord)
+            if duplicateDirection and fromBelowTo != 0: continue
+            threatAttackIndex[relativeColor][ptOrd][victimSide][victimOrd][fromBelowTo] =
+              uint16(baseIndex)
+
       globalOffset += 2 * ThreatTargetCount[ptOrd] * pieceOffset
   doAssert globalOffset == ThreatInputs,
     "Threat index layout must cover exactly 60,144 inputs"
@@ -83,9 +103,7 @@ proc threatIndex*(perspective: Color, kingSq: Square,
                   victimType: PieceType, targetSq: Square): uint16 {.inline.} =
   if attackerType == King: return InvalidThreat
   let attackerOrd = attackerType.ord
-  let victimMap = ThreatTargetMap[attackerOrd][victimType.ord]
-  if victimMap < 0: return InvalidThreat
-
+  let victimOrd = victimType.ord
   let squareMask = (if perspective == Black: 56 else: 0) xor
                    (if kingSq.file >= 4: 7 else: 0)
   let fromIdx = fromSq.int xor squareMask
@@ -93,19 +111,13 @@ proc threatIndex*(perspective: Color, kingSq: Square,
   let attackerSide = if attackerColor == perspective: 0 else: 1
   let victimSide = if victimColor == perspective: 0 else: 1
 
-  # Same-type relations are represented once. Friendly pawn defenses are
-  # intentionally retained in both directions.
-  if attackerType == victimType and
-      (attackerSide != victimSide or attackerType != Pawn) and
-      fromIdx < toIdx:
-    return InvalidThreat
+  let baseIndex = threatAttackIndex[attackerSide][attackerOrd][victimSide][victimOrd][ord(fromIdx < toIdx)]
+  if baseIndex == InvalidThreat: return InvalidThreat
 
-  let span = threatPieceSpan[attackerSide][attackerOrd]
-  let index = threatBlockOffset[attackerSide][attackerOrd] +
-    (victimSide * ThreatTargetCount[attackerOrd] + victimMap) * span +
+  let index = system.int(baseIndex) +
     threatSquareOffset[attackerSide][attackerOrd][fromIdx] +
     system.int(threatRank[attackerSide][attackerOrd][fromIdx][toIdx])
-  doAssert index >= 0 and index < ThreatInputs
+  assert index >= 0 and index < ThreatInputs
   uint16(index)
 
 proc snapshotThreatPosition*(b: Board): ThreatPosition =
@@ -187,15 +199,6 @@ proc collectRefreshThreats*(position: ThreatPosition, perspective: Color,
           output[result] = index
           inc result
 
-  # Merge-based threat updates need both lists in increasing feature order.
-  for i in 1..<result:
-    let value = output[i]
-    var j = i
-    while j > 0 and output[j - 1] > value:
-      output[j] = output[j - 1]
-      dec j
-    output[j] = value
-
 proc appendThreat(list: var ThreatList,
                   kings: array[Color, Square], attacker: Piece,
                   fromSq: Square, victim: Piece, targetSq: Square) {.inline, gcsafe.} =
@@ -203,7 +206,7 @@ proc appendThreat(list: var ThreatList,
     let index = threatIndex(perspective, kings[perspective], attacker.color,
       attacker.pieceType, fromSq, victim.color, victim.pieceType, targetSq)
     if index != InvalidThreat:
-      doAssert list.count[perspective] < ThreatDeltaCapacity,
+      assert list.count[perspective] < ThreatDeltaCapacity,
         "Threat move delta exceeds the 128-entry per-perspective buffer"
       list.indices[perspective][list.count[perspective]] = index
       inc list.count[perspective]
@@ -225,19 +228,6 @@ proc processChangedThreatSquares(position: ThreatPosition,
       list.appendThreat(kings, attacker, fromSq,
         position.mailbox[targetSq.int], targetSq)
 
-  var changedVictims = changedSquares and nonKings
-  while changedVictims != Bitboard(0):
-    let targetSq = poplsb(changedVictims)
-    let victim = position.mailbox[targetSq.int]
-    var attackers = threatAttackersTo(position, targetSq, position.occupied) and
-                    nonKings and not changedSquares
-    while attackers != Bitboard(0):
-      let fromSq = poplsb(attackers)
-      list.appendThreat(kings, position.mailbox[fromSq.int], fromSq,
-        victim, targetSq)
-
-proc threatAttackersTo(position: ThreatPosition, sq: Square,
-                       occupancy: Bitboard): Bitboard {.inline, gcsafe.} =
   let whitePawns = position.byPiece[WhitePawn.ord]
   let blackPawns = position.byPiece[BlackPawn.ord]
   let knights = position.byPiece[WhiteKnight.ord] or position.byPiece[BlackKnight.ord]
@@ -245,6 +235,21 @@ proc threatAttackersTo(position: ThreatPosition, sq: Square,
                 position.byPiece[WhiteQueen.ord] or position.byPiece[BlackQueen.ord]
   let rooks = position.byPiece[WhiteRook.ord] or position.byPiece[BlackRook.ord] or
               position.byPiece[WhiteQueen.ord] or position.byPiece[BlackQueen.ord]
+  var changedVictims = changedSquares and nonKings
+  while changedVictims != Bitboard(0):
+    let targetSq = poplsb(changedVictims)
+    let victim = position.mailbox[targetSq.int]
+    var attackers = threatAttackersTo(targetSq, position.occupied,
+      whitePawns, blackPawns, knights, bishops, rooks) and
+                    nonKings and not changedSquares
+    while attackers != Bitboard(0):
+      let fromSq = poplsb(attackers)
+      list.appendThreat(kings, position.mailbox[fromSq.int], fromSq,
+        victim, targetSq)
+
+proc threatAttackersTo(sq: Square, occupancy: Bitboard,
+                       whitePawns, blackPawns, knights, bishops,
+                       rooks: Bitboard): Bitboard {.inline, gcsafe.} =
   (getPawnAttacks(sq, Black) and whitePawns) or
   (getPawnAttacks(sq, White) and blackPawns) or
   (getKnightAttacks(sq) and knights) or

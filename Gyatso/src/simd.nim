@@ -262,6 +262,7 @@ when defined(neon) or defined(arm64) or defined(aarch64):
     MLUint16x4 {.importc: "uint16x4_t", header: "arm_neon.h", bycopy.} = object
   {.push header: "arm_neon.h".}
   func neonLoadS16(p: ptr int16): MLInt16x8 {.importc: "vld1q_s16".}
+  func neonAddS16(a, b: MLInt16x8): MLInt16x8 {.importc: "vaddq_s16".}
   func neonDupS16(v: int16): MLInt16x8 {.importc: "vdupq_n_s16".}
   func neonDupS32(v: int32): MLInt32x4 {.importc: "vdupq_n_s32".}
   func neonMinS16(a, b: MLInt16x8): MLInt16x8 {.importc: "vminq_s16".}
@@ -706,19 +707,25 @@ proc gyatsoMultilayerOutput*(rawInputs, rawWeights: ptr int32,
     for i in 0..<32:
       result += int64(inputs[i]) * int64(weights[i])
 
-proc gyatsoPairwise*(rawStm, rawNstm: ptr int16, rawOutputs: ptr uint8) =
+proc gyatsoPairwise*(rawStm, rawNstm, rawStmThreat, rawNstmThreat: ptr int16,
+                     rawOutputs: ptr uint8) =
   let stm = cast[ptr I16Array](rawStm)
   let nstm = cast[ptr I16Array](rawNstm)
+  let stmThreat = cast[ptr I16Array](rawStmThreat)
+  let nstmThreat = cast[ptr I16Array](rawNstmThreat)
   let outputs = cast[ptr U8Array](rawOutputs)
   when defined(avx512):
     let zero = mm512SetzeroSi512()
     let maxVec = mm512Set1Epi16(255)
     for perspective in 0..<2:
       let acc = if perspective == 0: stm else: nstm
+      let threat = if perspective == 0: stmThreat else: nstmThreat
       let outBase = perspective * PAIR_COUNT
       for i in countup(0, PAIR_COUNT - 32, 32):
-        var a = mm512LoaduSi512(addr acc[i])
-        var b = mm512LoaduSi512(addr acc[PAIR_COUNT + i])
+        var a = mm512_add_epi16(mm512LoaduSi512(addr acc[i]),
+          mm512LoaduSi512(addr threat[i]))
+        var b = mm512_add_epi16(mm512LoaduSi512(addr acc[PAIR_COUNT + i]),
+          mm512LoaduSi512(addr threat[PAIR_COUNT + i]))
         a = mm512MaxEpi16(zero, mm512MinEpi16(maxVec, a))
         b = mm512MaxEpi16(zero, mm512MinEpi16(maxVec, b))
         let p = mm512MulhiEpi16(mm512SlliEpi16(a, 7), b)
@@ -729,12 +736,21 @@ proc gyatsoPairwise*(rawStm, rawNstm: ptr int16, rawOutputs: ptr uint8) =
     let maxVec = mm256_set1_epi16(255)
     for perspective in 0..<2:
       let acc = if perspective == 0: stm else: nstm
+      let threat = if perspective == 0: stmThreat else: nstmThreat
       let outBase = perspective * PAIR_COUNT
       for i in countup(0, PAIR_COUNT - 32, 32):
-        var a0 = mm256_loadu_si256(cast[ptr M256i](addr acc[i]))
-        var b0 = mm256_loadu_si256(cast[ptr M256i](addr acc[PAIR_COUNT + i]))
-        var a1 = mm256_loadu_si256(cast[ptr M256i](addr acc[i + 16]))
-        var b1 = mm256_loadu_si256(cast[ptr M256i](addr acc[PAIR_COUNT + i + 16]))
+        var a0 = mm256_add_epi16(
+          mm256_loadu_si256(cast[ptr M256i](addr acc[i])),
+          mm256_loadu_si256(cast[ptr M256i](addr threat[i])))
+        var b0 = mm256_add_epi16(
+          mm256_loadu_si256(cast[ptr M256i](addr acc[PAIR_COUNT + i])),
+          mm256_loadu_si256(cast[ptr M256i](addr threat[PAIR_COUNT + i])))
+        var a1 = mm256_add_epi16(
+          mm256_loadu_si256(cast[ptr M256i](addr acc[i + 16])),
+          mm256_loadu_si256(cast[ptr M256i](addr threat[i + 16])))
+        var b1 = mm256_add_epi16(
+          mm256_loadu_si256(cast[ptr M256i](addr acc[PAIR_COUNT + i + 16])),
+          mm256_loadu_si256(cast[ptr M256i](addr threat[PAIR_COUNT + i + 16])))
         a0 = mm256_max_epi16(zero, mm256_min_epi16(maxVec, a0))
         b0 = mm256_max_epi16(zero, mm256_min_epi16(maxVec, b0))
         a1 = mm256_max_epi16(zero, mm256_min_epi16(maxVec, a1))
@@ -747,21 +763,25 @@ proc gyatsoPairwise*(rawStm, rawNstm: ptr int16, rawOutputs: ptr uint8) =
   else:
     for perspective in 0..<2:
       let acc = if perspective == 0: stm else: nstm
+      let threat = if perspective == 0: stmThreat else: nstmThreat
       let outBase = perspective * PAIR_COUNT
       for i in 0..<PAIR_COUNT:
-        let a = clamp(int(acc[i]), 0, 255)
-        let b = clamp(int(acc[PAIR_COUNT + i]), 0, 255)
+        let a = clamp(int(acc[i] +% threat[i]), 0, 255)
+        let b = clamp(int(acc[PAIR_COUNT + i] +% threat[PAIR_COUNT + i]), 0, 255)
         outputs[outBase + i] = uint8((a * b) shr 9)
 
 when defined(neon) or defined(arm64) or defined(aarch64):
   const NeonGroupBits: array[8, uint16] = [1'u16, 2, 4, 8, 16, 32, 64, 128]
 
-  proc gyatsoPairwiseNnz*(rawStm, rawNstm: ptr int16, rawOutputs: ptr uint8,
+  proc gyatsoPairwiseNnz*(rawStm, rawNstm, rawStmThreat, rawNstmThreat: ptr int16,
+                          rawOutputs: ptr uint8,
                           rawBlocks, rawIndexLut: ptr uint16,
                           rawCountLut: ptr uint8): int =
     ## Pairwise activation fused with collection of nonzero 4-byte groups.
     let stm = cast[ptr I16Array](rawStm)
     let nstm = cast[ptr I16Array](rawNstm)
+    let stmThreat = cast[ptr I16Array](rawStmThreat)
+    let nstmThreat = cast[ptr I16Array](rawNstmThreat)
     let outputs = cast[ptr U8Array](rawOutputs)
     let blocks = cast[ptr U16Array](rawBlocks)
     let indexLut = cast[ptr U16Array](rawIndexLut)
@@ -772,13 +792,20 @@ when defined(neon) or defined(arm64) or defined(aarch64):
     var count = 0
     for perspective in 0..<2:
       let acc = if perspective == 0: stm else: nstm
+      let threat = if perspective == 0: stmThreat else: nstmThreat
       let outBase = perspective * PAIR_COUNT
       for i in countup(0, PAIR_COUNT - 32, 32):
         template pairBytes(off: int): MLUint8x16 =
-          let a0 = neonMaxS16(zero, neonMinS16(maxVec, neonLoadS16(addr acc[i + off])))
-          let b0 = neonMinS16(maxVec, neonLoadS16(addr acc[PAIR_COUNT + i + off]))
-          let a1 = neonMaxS16(zero, neonMinS16(maxVec, neonLoadS16(addr acc[i + off + 8])))
-          let b1 = neonMinS16(maxVec, neonLoadS16(addr acc[PAIR_COUNT + i + off + 8]))
+          let a0 = neonMaxS16(zero, neonMinS16(maxVec, neonAddS16(
+            neonLoadS16(addr acc[i + off]), neonLoadS16(addr threat[i + off]))))
+          let b0 = neonMinS16(maxVec, neonAddS16(
+            neonLoadS16(addr acc[PAIR_COUNT + i + off]),
+            neonLoadS16(addr threat[PAIR_COUNT + i + off])))
+          let a1 = neonMaxS16(zero, neonMinS16(maxVec, neonAddS16(
+            neonLoadS16(addr acc[i + off + 8]), neonLoadS16(addr threat[i + off + 8]))))
+          let b1 = neonMinS16(maxVec, neonAddS16(
+            neonLoadS16(addr acc[PAIR_COUNT + i + off + 8]),
+            neonLoadS16(addr threat[PAIR_COUNT + i + off + 8])))
           let p0 = neonDoublingMulHighS16(neonShiftLeftS16(a0, 6), b0)
           let p1 = neonDoublingMulHighS16(neonShiftLeftS16(a1, 6), b1)
           neonNarrowUnsignedHighS16(neonNarrowUnsignedS16(p0), p1)
@@ -802,11 +829,14 @@ when defined(neon) or defined(arm64) or defined(aarch64):
     count
 
 when defined(avx512) or defined(avx2):
-  proc gyatsoPairwiseNnz*(rawStm, rawNstm: ptr int16, rawOutputs: ptr uint8,
+  proc gyatsoPairwiseNnz*(rawStm, rawNstm, rawStmThreat, rawNstmThreat: ptr int16,
+                          rawOutputs: ptr uint8,
                           rawBlocks, rawIndexLut: ptr uint16,
                           rawCountLut: ptr uint8): int =
     let stm = cast[ptr I16Array](rawStm)
     let nstm = cast[ptr I16Array](rawNstm)
+    let stmThreat = cast[ptr I16Array](rawStmThreat)
+    let nstmThreat = cast[ptr I16Array](rawNstmThreat)
     let outputs = cast[ptr U8Array](rawOutputs)
     let blocks = cast[ptr U16Array](rawBlocks)
     let indexLut = cast[ptr U16Array](rawIndexLut)
@@ -821,20 +851,31 @@ when defined(avx512) or defined(avx2):
       let maxVec = mm256_set1_epi16(255)
     for perspective in 0..<2:
       let acc = if perspective == 0: stm else: nstm
+      let threat = if perspective == 0: stmThreat else: nstmThreat
       let outBase = perspective * PAIR_COUNT
       for i in countup(0, PAIR_COUNT - 32, 32):
         var bytes: M256i
         when defined(avx512):
-          var a = mm512LoaduSi512(addr acc[i])
-          var b = mm512LoaduSi512(addr acc[PAIR_COUNT + i])
+          var a = mm512_add_epi16(mm512LoaduSi512(addr acc[i]),
+            mm512LoaduSi512(addr threat[i]))
+          var b = mm512_add_epi16(mm512LoaduSi512(addr acc[PAIR_COUNT + i]),
+            mm512LoaduSi512(addr threat[PAIR_COUNT + i]))
           a = mm512MaxEpi16(zero, mm512MinEpi16(maxVec, a))
           b = mm512MaxEpi16(zero, mm512MinEpi16(maxVec, b))
           bytes = mm512Cvtepi16Epi8(mm512MulhiEpi16(mm512SlliEpi16(a, 7), b))
         else:
-          var a0 = mm256_loadu_si256(cast[ptr M256i](addr acc[i]))
-          var b0 = mm256_loadu_si256(cast[ptr M256i](addr acc[PAIR_COUNT + i]))
-          var a1 = mm256_loadu_si256(cast[ptr M256i](addr acc[i + 16]))
-          var b1 = mm256_loadu_si256(cast[ptr M256i](addr acc[PAIR_COUNT + i + 16]))
+          var a0 = mm256_add_epi16(
+            mm256_loadu_si256(cast[ptr M256i](addr acc[i])),
+            mm256_loadu_si256(cast[ptr M256i](addr threat[i])))
+          var b0 = mm256_add_epi16(
+            mm256_loadu_si256(cast[ptr M256i](addr acc[PAIR_COUNT + i])),
+            mm256_loadu_si256(cast[ptr M256i](addr threat[PAIR_COUNT + i])))
+          var a1 = mm256_add_epi16(
+            mm256_loadu_si256(cast[ptr M256i](addr acc[i + 16])),
+            mm256_loadu_si256(cast[ptr M256i](addr threat[i + 16])))
+          var b1 = mm256_add_epi16(
+            mm256_loadu_si256(cast[ptr M256i](addr acc[PAIR_COUNT + i + 16])),
+            mm256_loadu_si256(cast[ptr M256i](addr threat[PAIR_COUNT + i + 16])))
           a0 = mm256_max_epi16(zero, mm256_min_epi16(maxVec, a0))
           b0 = mm256_min_epi16(maxVec, b0)
           a1 = mm256_max_epi16(zero, mm256_min_epi16(maxVec, a1))

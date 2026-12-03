@@ -306,6 +306,13 @@ proc handleDumpThreats(fen: string) =
   for perspective in [White, Black]:
     var features {.noinit.}: array[ThreatBufferSize, uint16]
     let count = collectRefreshThreats(position, perspective, features)
+    for i in 1..<count:
+      let value = features[i]
+      var j = i
+      while j > 0 and features[j - 1] > value:
+        features[j] = features[j - 1]
+        dec j
+      features[j] = value
     var line = "info string threats " & (if perspective == White: "white" else: "black")
     for i in 0..<count:
       line.add(" " & $features[i])
