@@ -1,4 +1,5 @@
 import nnuetypes
+
 when defined(avx512) or defined(avx2):
     import nimsimd/avx2
     import nimsimd/avx
