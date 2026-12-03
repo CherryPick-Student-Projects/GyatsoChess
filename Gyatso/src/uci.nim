@@ -304,7 +304,7 @@ proc handleDumpThreats(fen: string) =
   let board = parseFen(text)
   let position = snapshotThreatPosition(board)
   for perspective in [White, Black]:
-    var features {.noinit.}: array[ThreatBufferSize, uint16]
+    var features {.noinit.}: array[ThreatBufferSize, uint32]
     let count = collectRefreshThreats(position, perspective, features)
     for i in 1..<count:
       let value = features[i]
@@ -315,7 +315,7 @@ proc handleDumpThreats(fen: string) =
       features[j] = value
     var line = "info string threats " & (if perspective == White: "white" else: "black")
     for i in 0..<count:
-      line.add(" " & $features[i])
+      line.add(" " & $(features[i] div uint32(ThreatBufferSize)))
     reply line
 
 proc stopSearch() =

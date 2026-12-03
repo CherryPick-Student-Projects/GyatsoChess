@@ -307,7 +307,7 @@ proc refreshAccumulator*(net: ptr NNUENetwork, board: Board, acc: var Accumulato
             for o in 0..<HL:
                 acc.data[o] += net.ftWeight[f][o]
     else:
-        const TileRegs = 8
+        const TileRegs = 12
         const TileSize = TileRegs * CHUNK_SIZE
         var base = 0
         while base < HL:
@@ -322,51 +322,78 @@ proc refreshAccumulator*(net: ptr NNUENetwork, board: Board, acc: var Accumulato
                 vecStore(addr acc.data[base + r * CHUNK_SIZE], regs[r])
             base += TileSize
 
-proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint16,
+proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint32,
                      addCount, subCount: int, prev, curr: var Accumulator) {.inline.} =
-    let adds = cast[ptr UncheckedArray[uint16]](rawAdds)
-    let subs = cast[ptr UncheckedArray[uint16]](rawSubs)
+    if addCount == 0 and subCount == 0:
+        copyMem(addr curr, addr prev, sizeof(Accumulator))
+        return
+    let adds = cast[ptr UncheckedArray[uint32]](rawAdds)
+    let subs = cast[ptr UncheckedArray[uint32]](rawSubs)
+    let weights = cast[ptr UncheckedArray[int8]](addr net.threatWeight[0][0])
+    const TileRegs =
+        when defined(avx512): HL div CHUNK_SIZE
+        elif defined(avx2): 12
+        elif defined(neon): 16
+        else: 4
+    const TileSize = TileRegs * CHUNK_SIZE
+    static: doAssert HL mod TileSize == 0
     when not defined(simd):
-        for neuron in 0..<HL:
-            var value = prev.data[neuron]
-            for i in 0..<addCount:
-                value = value +% int16(net.threatWeight[system.int(adds[i])][neuron])
-            for i in 0..<subCount:
-                value = value -% int16(net.threatWeight[system.int(subs[i])][neuron])
-            curr.data[neuron] = value
-    else:
-        static: doAssert HL mod (4 * CHUNK_SIZE) == 0
         var offset = 0
         while offset < HL:
-            var v0 = vecLoad(addr prev.data[offset])
-            var v1 = vecLoad(addr prev.data[offset + CHUNK_SIZE])
-            var v2 = vecLoad(addr prev.data[offset + 2 * CHUNK_SIZE])
-            var v3 = vecLoad(addr prev.data[offset + 3 * CHUNK_SIZE])
+            var values {.noinit.}: array[TileRegs, int16]
+            for r in 0..<TileRegs:
+                values[r] = prev.data[offset + r]
             for i in 0..<addCount:
-                let row = system.int(adds[i])
-                let (w0, w1) = vecLoadI8AsI16x2(addr net.threatWeight[row][offset])
-                let (w2, w3) = vecLoadI8AsI16x2(addr net.threatWeight[row][offset + 2 * CHUNK_SIZE])
-                v0 = vecAdd16(v0, w0)
-                v1 = vecAdd16(v1, w1)
-                v2 = vecAdd16(v2, w2)
-                v3 = vecAdd16(v3, w3)
+                let rowOffset = system.int(adds[i]) + offset
+                for r in 0..<TileRegs:
+                    values[r] = values[r] +% int16(weights[rowOffset + r])
             for i in 0..<subCount:
-                let row = system.int(subs[i])
-                let (w0, w1) = vecLoadI8AsI16x2(addr net.threatWeight[row][offset])
-                let (w2, w3) = vecLoadI8AsI16x2(addr net.threatWeight[row][offset + 2 * CHUNK_SIZE])
-                v0 = vecSub16(v0, w0)
-                v1 = vecSub16(v1, w1)
-                v2 = vecSub16(v2, w2)
-                v3 = vecSub16(v3, w3)
-            vecStore(addr curr.data[offset], v0)
-            vecStore(addr curr.data[offset + CHUNK_SIZE], v1)
-            vecStore(addr curr.data[offset + 2 * CHUNK_SIZE], v2)
-            vecStore(addr curr.data[offset + 3 * CHUNK_SIZE], v3)
-            offset += 4 * CHUNK_SIZE
+                let rowOffset = system.int(subs[i]) + offset
+                for r in 0..<TileRegs:
+                    values[r] = values[r] -% int16(weights[rowOffset + r])
+            for r in 0..<TileRegs:
+                curr.data[offset + r] = values[r]
+            offset += TileSize
+    else:
+        static: doAssert TileRegs mod 2 == 0
+        var base = 0
+        while base < HL:
+            var regs {.noinit.}: array[TileRegs, VEPI16]
+            for r in 0..<TileRegs:
+                regs[r] = vecLoad(addr prev.data[base + r * CHUNK_SIZE])
+            for i in 0..<addCount:
+                let rowOffset = system.int(adds[i])
+                for r in countup(0, TileRegs - 2, 2):
+                    when defined(neon) and (defined(arm64) or defined(aarch64)):
+                        let w = neonLoadS8x16(
+                            addr weights[rowOffset + base + r * CHUNK_SIZE])
+                        regs[r] = neonAddW16(regs[r], neonGetLowS8(w))
+                        regs[r + 1] = neonAddWHigh16(regs[r + 1], w)
+                    else:
+                        let (w0, w1) = vecLoadI8AsI16x2(
+                            addr weights[rowOffset + base + r * CHUNK_SIZE])
+                        regs[r] = vecAdd16(regs[r], w0)
+                        regs[r + 1] = vecAdd16(regs[r + 1], w1)
+            for i in 0..<subCount:
+                let rowOffset = system.int(subs[i])
+                for r in countup(0, TileRegs - 2, 2):
+                    when defined(neon) and (defined(arm64) or defined(aarch64)):
+                        let w = neonLoadS8x16(
+                            addr weights[rowOffset + base + r * CHUNK_SIZE])
+                        regs[r] = neonSubW16(regs[r], neonGetLowS8(w))
+                        regs[r + 1] = neonSubWHigh16(regs[r + 1], w)
+                    else:
+                        let (w0, w1) = vecLoadI8AsI16x2(
+                            addr weights[rowOffset + base + r * CHUNK_SIZE])
+                        regs[r] = vecSub16(regs[r], w0)
+                        regs[r + 1] = vecSub16(regs[r + 1], w1)
+            for r in 0..<TileRegs:
+                vecStore(addr curr.data[base + r * CHUNK_SIZE], regs[r])
+            base += TileSize
 
 proc refreshThreatAccumulator*(net: ptr NNUENetwork, position: ThreatPosition,
                                acc: var Accumulator, perspective: Color) =
-    var features {.noinit.}: array[ThreatBufferSize, uint16]
+    var features {.noinit.}: array[ThreatBufferSize, uint32]
     let count = collectRefreshThreats(position, perspective, features)
     var zero: Accumulator
     zero.data = default(array[HL, int16])
@@ -392,7 +419,7 @@ proc forward*(net: ptr NNUENetwork, stmAcc, nstmAcc,
     var pairwise {.noinit.}: array[HL, uint8]
     var l1Sums {.noinit.}: array[L2_SIZE, int32]
     when defined(avx512) or defined(avx2) or defined(neon) or defined(arm64) or defined(aarch64):
-        var blocks {.noinit.}: array[HL div 4, uint16]
+        var blocks {.noinit.}: array[HL div 4 + 8, uint16]
         let nnzCount = simd.gyatsoPairwiseNnz(addr stmAcc.data[0], addr nstmAcc.data[0],
             addr stmThreat.data[0], addr nstmThreat.data[0], addr pairwise[0], addr blocks[0],
             addr NNUE_NNZ_INDEX_LUT[0][0], addr NNUE_NNZ_COUNT_LUT[0])
@@ -487,8 +514,9 @@ proc updateThreatAccumulators(net: ptr NNUENetwork,
                 state.threatAcc[Black][next], Black)
 
         if (updateWhite and not refreshWhite) or (updateBlack and not refreshBlack):
-            let diff = collectThreatDiff(state.threatPosition[ply],
-                state.threatPosition[next])
+            var diff {.noinit.}: ThreatDiff
+            collectThreatDiff(state.threatPosition[ply],
+                state.threatPosition[next], diff)
             if updateWhite and not refreshWhite:
                 net.applyThreatDiff(diff, state.threatAcc[White][ply],
                     state.threatAcc[White][next], White)

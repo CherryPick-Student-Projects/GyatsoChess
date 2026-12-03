@@ -110,6 +110,7 @@ elif defined(neon) or defined(arm64) or defined(aarch64):
         int32x4 {.importc: "int32x4_t", header: "arm_neon.h", bycopy.} = object
         int32x2 {.importc: "int32x2_t", header: "arm_neon.h", bycopy.} = object
         int8x8 {.importc: "int8x8_t", header: "arm_neon.h", bycopy.} = object
+        int8x16 {.importc: "int8x16_t", header: "arm_neon.h", bycopy.} = object
 
     {.push header: "arm_neon.h".}
     func vld1q_s16(p: ptr int16): int16x8 {.importc: "vld1q_s16".}
@@ -129,7 +130,13 @@ elif defined(neon) or defined(arm64) or defined(aarch64):
     func vget_high_s32(v: int32x4): int32x2 {.importc: "vget_high_s32".}
     func vld1_s8(p: ptr int8): int8x8 {.importc: "vld1_s8".}
     func vmovl_s8(v: int8x8): int16x8 {.importc: "vmovl_s8".}
+    func neonLoadS8x16*(p: ptr int8): int8x16 {.importc: "vld1q_s8".}
+    func neonGetLowS8*(v: int8x16): int8x8 {.importc: "vget_low_s8".}
+    func neonAddW16*(a: int16x8, b: int8x8): int16x8 {.importc: "vaddw_s8".}
+    func neonSubW16*(a: int16x8, b: int8x8): int16x8 {.importc: "vsubw_s8".}
     when defined(arm64) or defined(aarch64):
+        func neonAddWHigh16*(a: int16x8, b: int8x16): int16x8 {.importc: "vaddw_high_s8".}
+        func neonSubWHigh16*(a: int16x8, b: int8x16): int16x8 {.importc: "vsubw_high_s8".}
         func vpaddq_s32(a, b: int32x4): int32x4 {.importc: "vpaddq_s32".}
         func vgetq_lane_s32(v: int32x4, lane: static[int]): int32 {.importc: "vgetq_lane_s32".}
     else:
@@ -306,7 +313,7 @@ type
 func packFourBytes(inputs: ptr U8Array, offset: int): uint32 {.inline.} =
   copyMem(addr result, addr inputs[offset], sizeof(result))
 
-proc collectNonzeroBlocks(inputs: ptr U8Array, blocks: var array[HL div 4, uint16],
+proc collectNonzeroBlocks(inputs: ptr U8Array, blocks: var array[HL div 4 + 8, uint16],
                           indexLut: ptr U16Array, countLut: ptr U8Array): int =
   var count = 0
   when defined(avx2) or defined(avx512):
@@ -319,13 +326,9 @@ proc collectNonzeroBlocks(inputs: ptr U8Array, blocks: var array[HL div 4, uint1
       let lutRow = mask * 8
       let indexes = mm_loadu_si128(cast[ptr M128i](addr indexLut[lutRow]))
       let baseVector = mm_set1_epi16(int16(base))
-      var found {.noinit.}: array[8, uint16]
-      mm_storeu_si128(cast[ptr M128i](addr found[0]),
+      mm_storeu_si128(cast[ptr M128i](addr blocks[count]),
         mm_add_epi16(indexes, baseVector))
-      let foundCount = int(countLut[mask])
-      for i in 0..<foundCount:
-        blocks[count + i] = found[i]
-      count += foundCount
+      count += int(countLut[mask])
   else:
     for group in 0..<HL div 4:
       let offset = group * 4
@@ -490,7 +493,7 @@ proc gyatsoMultilayerL1Blocks*(rawInputs: ptr uint8, rawWeights: ptr int8,
 proc gyatsoMultilayerL1*(rawInputs: ptr uint8, rawWeights: ptr int8,
                          rawSums: ptr int32, rawIndexLut: ptr uint16,
                          rawCountLut: ptr uint8) =
-  var blocks {.noinit.}: array[HL div 4, uint16]
+  var blocks {.noinit.}: array[HL div 4 + 8, uint16]
   let count = collectNonzeroBlocks(cast[ptr U8Array](rawInputs), blocks,
     cast[ptr U16Array](rawIndexLut), cast[ptr U8Array](rawCountLut))
   gyatsoMultilayerL1Blocks(rawInputs, rawWeights, rawSums, addr blocks[0], count)
@@ -819,13 +822,9 @@ when defined(neon) or defined(arm64) or defined(aarch64):
           neonTestU32(hiW, hiW))
         let mask = int(neonAddAcrossU16(neonAndU16(nonzero, bitVec)))
         let indexes = neonLoadU16(addr indexLut[mask * 8])
-        var found {.noinit.}: array[8, uint16]
-        neonStoreU16(addr found[0],
+        neonStoreU16(addr blocks[count],
           neonAddU16(indexes, neonDupU16(uint16((outBase + i) div 4))))
-        let foundCount = int(countLut[mask])
-        for j in 0..<foundCount:
-          blocks[count + j] = found[j]
-        count += foundCount
+        count += int(countLut[mask])
     count
 
 when defined(avx512) or defined(avx2):
@@ -889,11 +888,7 @@ when defined(avx512) or defined(avx2):
         let mask = (not mm256_movemask_ps(mm256_castsi256_ps(equalZero))) and 0xff
         let indexes = mm_loadu_si128(cast[ptr M128i](addr indexLut[mask * 8]))
         let groupBase = mm_set1_epi16(int16((outBase + i) div 4))
-        var found {.noinit.}: array[8, uint16]
-        mm_storeu_si128(cast[ptr M128i](addr found[0]),
+        mm_storeu_si128(cast[ptr M128i](addr blocks[count]),
           mm_add_epi16(indexes, groupBase))
-        let foundCount = int(countLut[mask])
-        for j in 0..<foundCount:
-          blocks[count + j] = found[j]
-        count += foundCount
+        count += int(countLut[mask])
     count

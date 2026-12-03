@@ -23,7 +23,7 @@ type
 
   ThreatList* = object
     count*: array[Color, int]
-    indices*: array[Color, array[ThreatDeltaCapacity, uint16]]
+    indices*: array[Color, array[ThreatDeltaCapacity, uint32]]
 
   ThreatDiff* = object
     adds*: ThreatList
@@ -175,7 +175,7 @@ proc applyThreatMove*(before: ThreatPosition, b: Board,
     result.putSnapshotPiece(moving, toSq)
 
 proc collectRefreshThreats*(position: ThreatPosition, perspective: Color,
-                           output: var array[ThreatBufferSize, uint16]): int =
+                           output: var array[ThreatBufferSize, uint32]): int =
   doAssert threatTablesReady, "Call initThreatIndex before collecting threats"
   let kingSq = position.byPiece[makePiece(perspective, King).ord].lsb()
   for attackerOrd in 0..<12:
@@ -196,7 +196,7 @@ proc collectRefreshThreats*(position: ThreatPosition, perspective: Color,
         if index != InvalidThreat:
           doAssert result < output.len,
             "Threat feature count exceeds the 384-entry per-perspective buffer"
-          output[result] = index
+          output[result] = uint32(index) * uint32(ThreatBufferSize)
           inc result
 
 proc appendThreat(list: var ThreatList,
@@ -208,7 +208,8 @@ proc appendThreat(list: var ThreatList,
     if index != InvalidThreat:
       assert list.count[perspective] < ThreatDeltaCapacity,
         "Threat move delta exceeds the 128-entry per-perspective buffer"
-      list.indices[perspective][list.count[perspective]] = index
+      list.indices[perspective][list.count[perspective]] =
+        uint32(index) * uint32(ThreatBufferSize)
       inc list.count[perspective]
 
 proc processChangedThreatSquares(position: ThreatPosition,
@@ -256,7 +257,11 @@ proc threatAttackersTo(sq: Square, occupancy: Bitboard,
   (getBishopAttacks(sq, occupancy) and bishops) or
   (getRookAttacks(sq, occupancy) and rooks)
 
-proc collectThreatDiff*(before, after: ThreatPosition): ThreatDiff {.gcsafe.} =
+proc collectThreatDiff*(before, after: ThreatPosition,
+                        diff: var ThreatDiff) {.gcsafe.} =
+  for perspective in [White, Black]:
+    diff.adds.count[perspective] = 0
+    diff.subs.count[perspective] = 0
   var changedSquares = Bitboard(0)
   for piece in 0..<12:
     changedSquares = changedSquares or (before.byPiece[piece] xor after.byPiece[piece])
@@ -286,8 +291,8 @@ proc collectThreatDiff*(before, after: ThreatPosition): ThreatDiff {.gcsafe.} =
       (getRookAttacks(sq, occupancyAfter) and rookSlidersAfter)
 
   let affectedSliders = (slidersBefore or slidersAfter) and not changedSquares
-  before.processChangedThreatSquares(changedSquares, kings, result.subs)
-  after.processChangedThreatSquares(changedSquares, kings, result.adds)
+  before.processChangedThreatSquares(changedSquares, kings, diff.subs)
+  after.processChangedThreatSquares(changedSquares, kings, diff.adds)
 
   let kingsAfter = after.byPiece[WhiteKing.ord] or after.byPiece[BlackKing.ord]
   let nonKingsBefore = before.occupied and
@@ -304,10 +309,10 @@ proc collectThreatDiff*(before, after: ThreatPosition): ThreatDiff {.gcsafe.} =
     var dropped = oldAttacks and not newAttacks
     while dropped != Bitboard(0):
       let targetSq = poplsb(dropped)
-      result.subs.appendThreat(kings, piece, fromSq,
+      diff.subs.appendThreat(kings, piece, fromSq,
         before.mailbox[targetSq.int], targetSq)
     var gained = newAttacks and not oldAttacks
     while gained != Bitboard(0):
       let targetSq = poplsb(gained)
-      result.adds.appendThreat(kings, piece, fromSq,
+      diff.adds.appendThreat(kings, piece, fromSq,
         after.mailbox[targetSq.int], targetSq)
