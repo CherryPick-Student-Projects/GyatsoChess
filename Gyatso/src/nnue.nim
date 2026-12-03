@@ -1,4 +1,4 @@
-import coretypes, bitboard, board, nnuetypes
+import coretypes, bitboard, board, nnuetypes, threatinputs
 import std/[streams, strutils]
 import simd
 when defined(nnueStats):
@@ -14,9 +14,9 @@ func featureIndex*(perspective, pieceColor: Color, pt: PieceType, sq: Square, pe
     result = (colorIdx * 6 + ptIdx) * 64 + sqIdx
 
 const
-    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet1024x16x32.bin")
-    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet1024x16x32.perm")
-    NNUE_RAW_BYTES* = FT_IN * HL * 2 + HL * 2 + HL * L2_SIZE +
+    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TIx16x32.bin")
+    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TIx16x32.perm")
+    NNUE_RAW_BYTES* = FT_IN * HL * 2 + ThreatInputs * HL + HL * 2 + HL * L2_SIZE +
                      L2_SIZE * 4 + L2_SIZE * L3_SIZE * 4 +
                      L3_SIZE * 4 + L3_SIZE * 4 + 4
     NNUE_PADDING_BYTES* = (64 - NNUE_RAW_BYTES mod 64) mod 64
@@ -39,6 +39,11 @@ const
                     inc count
             table[mask] = uint8(count)
         table
+
+static:
+    doAssert ThreatInputs == 60144
+    doAssert NNUE_RAW_BYTES == 23694404
+    doAssert NNUE_FILE_BYTES == 23694464
 
 proc readPairwisePermutation(): array[PAIR_COUNT, int] =
     let values = NNUE_PAIRWISE_PERMUTATION.splitWhitespace()
@@ -112,7 +117,7 @@ proc readI32(data: string, offset: var int): int32 {.inline.} =
     let b3 = uint32(data.readU8(offset))
     result = cast[int32](b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24))
 
-proc loadNetworkFromBytes(data: string): NNUENetwork =
+proc loadNetworkFromBytes*(net: ptr NNUENetwork, data: string) =
     if data.len != NNUE_FILE_BYTES:
         raise newException(IOError,
             "Invalid multilayer NNUE length: got " & $data.len &
@@ -134,73 +139,80 @@ proc loadNetworkFromBytes(data: string): NNUENetwork =
         let pair = hidden mod PAIR_COUNT
         let permutedHidden = side * PAIR_COUNT + newIndexByOld[pair]
         for feature in 0..<FT_IN:
-            result.ftWeight[feature][permutedHidden] = data.readI16(offset)
+            net.ftWeight[feature][permutedHidden] = data.readI16(offset)
 
     for hidden in 0..<HL:
         let side = hidden div PAIR_COUNT
         let pair = hidden mod PAIR_COUNT
         let permutedHidden = side * PAIR_COUNT + newIndexByOld[pair]
-        result.ftBias[permutedHidden] = data.readI16(offset)
+        for feature in 0..<ThreatInputs:
+            net.threatWeight[feature][permutedHidden] = data.readI8(offset)
+
+    for hidden in 0..<HL:
+        let side = hidden div PAIR_COUNT
+        let pair = hidden mod PAIR_COUNT
+        let permutedHidden = side * PAIR_COUNT + newIndexByOld[pair]
+        net.ftBias[permutedHidden] = data.readI16(offset)
 
     for output in 0..<L2_SIZE:
         for oldInput in 0..<HL:
             let side = oldInput div PAIR_COUNT
             let pair = oldInput mod PAIR_COUNT
             let input = side * PAIR_COUNT + newIndexByOld[pair]
-            result.l1Weight[input div 4][output][input mod 4] = data.readI8(offset)
+            net.l1Weight[input div 4][output][input mod 4] = data.readI8(offset)
 
     for output in 0..<L2_SIZE:
-        result.l1Bias[output] = data.readI32(offset)
+        net.l1Bias[output] = data.readI32(offset)
 
     for output in 0..<L3_SIZE:
         for input in 0..<L2_SIZE:
-            result.l2Weight[input][output] = data.readI32(offset)
+            net.l2Weight[input][output] = data.readI32(offset)
 
     for output in 0..<L3_SIZE:
-        result.l2Bias[output] = data.readI32(offset)
+        net.l2Bias[output] = data.readI32(offset)
 
     for input in 0..<L3_SIZE:
-        result.l3Weight[input] = data.readI32(offset)
-    result.l3Bias = data.readI32(offset)
+        net.l3Weight[input] = data.readI32(offset)
+    net.l3Bias = data.readI32(offset)
 
     doAssert offset == NNUE_RAW_BYTES
 
-    result.l2Int32Safe = true
+    net.l2Int32Safe = true
     for output in 0..<L3_SIZE:
-        var bound = int64(result.l2Bias[output])
+        var bound = int64(net.l2Bias[output])
         if bound < 0: bound = -bound
         for input in 0..<L2_SIZE:
-            var weight = int64(result.l2Weight[input][output])
+            var weight = int64(net.l2Weight[input][output])
             if weight < 0: weight = -weight
             bound += int64(QB * QB) * weight
         if bound > int64(high(int32)):
-            result.l2Int32Safe = false
+            net.l2Int32Safe = false
 
-    result.l2Int16Safe = result.l2Int32Safe
+    net.l2Int16Safe = net.l2Int32Safe
     for output in 0..<L3_SIZE:
         for input in 0..<L2_SIZE:
-            let w = result.l2Weight[input][output]
+            let w = net.l2Weight[input][output]
             if w < int32(low(int16)) or w > int32(high(int16)):
-                result.l2Int16Safe = false
-    if result.l2Int16Safe:
+                net.l2Int16Safe = false
+    if net.l2Int16Safe:
         for pair in 0..<(L2_SIZE div 2):
             for output in 0..<L3_SIZE:
-                result.l2WeightPacked[pair][output][0] = int16(result.l2Weight[pair * 2][output])
-                result.l2WeightPacked[pair][output][1] = int16(result.l2Weight[pair * 2 + 1][output])
+                net.l2WeightPacked[pair][output][0] = int16(net.l2Weight[pair * 2][output])
+                net.l2WeightPacked[pair][output][1] = int16(net.l2Weight[pair * 2 + 1][output])
 
-proc loadNetworkFromStream*(s: Stream): NNUENetwork =
-    return loadNetworkFromBytes(s.readAll())
+proc loadNetworkFromStream*(net: ptr NNUENetwork, s: Stream) =
+    net.loadNetworkFromBytes(s.readAll())
 
-proc loadNetwork*(path: string): NNUENetwork =
+proc loadNetwork*(net: ptr NNUENetwork, path: string) =
     let s = newFileStream(path, fmRead)
     if s == nil:
         raise newException(IOError, "Cannot open NNUE network file: " & path)
     defer: s.close()
-    return loadNetworkFromStream(s)
+    net.loadNetworkFromStream(s)
 
-proc loadNetworkFromEmbedded*(): NNUENetwork =
+proc loadNetworkFromEmbedded*(net: ptr NNUENetwork) =
     let s = newStringStream(NNUE_EMBEDDED)
-    return loadNetworkFromStream(s)
+    net.loadNetworkFromStream(s)
 
 proc addSub*(net: ptr NNUENetwork, addIdx, subIdx: int,
              prev: var Accumulator, curr: var Accumulator) {.inline.} =
@@ -310,24 +322,90 @@ proc refreshAccumulator*(net: ptr NNUENetwork, board: Board, acc: var Accumulato
                 vecStore(addr acc.data[base + r * CHUNK_SIZE], regs[r])
             base += TileSize
 
+proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint16,
+                     addCount, subCount: int, prev, curr: var Accumulator) {.inline.} =
+    let adds = cast[ptr UncheckedArray[uint16]](rawAdds)
+    let subs = cast[ptr UncheckedArray[uint16]](rawSubs)
+    when not defined(simd):
+        for neuron in 0..<HL:
+            var value = prev.data[neuron]
+            for i in 0..<addCount:
+                value = value +% int16(net.threatWeight[system.int(adds[i])][neuron])
+            for i in 0..<subCount:
+                value = value -% int16(net.threatWeight[system.int(subs[i])][neuron])
+            curr.data[neuron] = value
+    else:
+        static: doAssert HL mod (4 * CHUNK_SIZE) == 0
+        var offset = 0
+        while offset < HL:
+            var v0 = vecLoad(addr prev.data[offset])
+            var v1 = vecLoad(addr prev.data[offset + CHUNK_SIZE])
+            var v2 = vecLoad(addr prev.data[offset + 2 * CHUNK_SIZE])
+            var v3 = vecLoad(addr prev.data[offset + 3 * CHUNK_SIZE])
+            for i in 0..<addCount:
+                let row = system.int(adds[i])
+                let (w0, w1) = vecLoadI8AsI16x2(addr net.threatWeight[row][offset])
+                let (w2, w3) = vecLoadI8AsI16x2(addr net.threatWeight[row][offset + 2 * CHUNK_SIZE])
+                v0 = vecAdd16(v0, w0)
+                v1 = vecAdd16(v1, w1)
+                v2 = vecAdd16(v2, w2)
+                v3 = vecAdd16(v3, w3)
+            for i in 0..<subCount:
+                let row = system.int(subs[i])
+                let (w0, w1) = vecLoadI8AsI16x2(addr net.threatWeight[row][offset])
+                let (w2, w3) = vecLoadI8AsI16x2(addr net.threatWeight[row][offset + 2 * CHUNK_SIZE])
+                v0 = vecSub16(v0, w0)
+                v1 = vecSub16(v1, w1)
+                v2 = vecSub16(v2, w2)
+                v3 = vecSub16(v3, w3)
+            vecStore(addr curr.data[offset], v0)
+            vecStore(addr curr.data[offset + CHUNK_SIZE], v1)
+            vecStore(addr curr.data[offset + 2 * CHUNK_SIZE], v2)
+            vecStore(addr curr.data[offset + 3 * CHUNK_SIZE], v3)
+            offset += 4 * CHUNK_SIZE
+
+proc refreshThreatAccumulator*(net: ptr NNUENetwork, position: ThreatPosition,
+                               acc: var Accumulator, perspective: Color) =
+    var features {.noinit.}: array[ThreatBufferSize, uint16]
+    let count = collectRefreshThreats(position, perspective, features)
+    var zero: Accumulator
+    zero.data = default(array[HL, int16])
+    net.applyThreatRows(addr features[0], addr features[0], count, 0, zero, acc)
+
+proc applyThreatDiff(net: ptr NNUENetwork, before, after: ThreatPosition,
+                     prev, curr: var Accumulator, perspective: Color) {.inline, gcsafe.} =
+    let diff = collectThreatDiff(before, after)
+    net.applyThreatRows(addr diff.adds.indices[perspective][0],
+        addr diff.subs.indices[perspective][0],
+        diff.adds.count[perspective], diff.subs.count[perspective], prev, curr)
+
 proc refreshState*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
     state.current = 0
+    state.threatPosition[0] = snapshotThreatPosition(board)
     for p in [White, Black]:
         net.refreshAccumulator(board, state.acc[p][0], p)
         state.accFlags[p][0] = AccComputed
+        net.refreshThreatAccumulator(state.threatPosition[0], state.threatAcc[p][0], p)
+        state.threatFlags[p][0] = AccComputed
 
-proc forward*(net: ptr NNUENetwork, stmAcc, nstmAcc: var Accumulator): int {.inline.} =
+proc forward*(net: ptr NNUENetwork, stmAcc, nstmAcc,
+              stmThreat, nstmThreat: var Accumulator): int {.inline.} =
+    var combinedStm {.noinit.}: Accumulator
+    var combinedNstm {.noinit.}: Accumulator
+    for i in 0..<HL:
+        combinedStm.data[i] = stmAcc.data[i] +% stmThreat.data[i]
+        combinedNstm.data[i] = nstmAcc.data[i] +% nstmThreat.data[i]
     var pairwise {.noinit.}: array[HL, uint8]
     var l1Sums {.noinit.}: array[L2_SIZE, int32]
     when defined(avx512) or defined(avx2) or defined(neon) or defined(arm64) or defined(aarch64):
-        var blocks {.noinit.}: array[256, uint16]
-        let nnzCount = simd.gyatsoPairwiseNnz(addr stmAcc.data[0], addr nstmAcc.data[0],
+        var blocks {.noinit.}: array[HL div 4, uint16]
+        let nnzCount = simd.gyatsoPairwiseNnz(addr combinedStm.data[0], addr combinedNstm.data[0],
             addr pairwise[0], addr blocks[0],
             addr NNUE_NNZ_INDEX_LUT[0][0], addr NNUE_NNZ_COUNT_LUT[0])
         simd.gyatsoMultilayerL1Blocks(addr pairwise[0], addr net.l1Weight[0][0][0],
             addr l1Sums[0], addr blocks[0], nnzCount)
     else:
-        simd.gyatsoPairwise(addr stmAcc.data[0], addr nstmAcc.data[0], addr pairwise[0])
+        simd.gyatsoPairwise(addr combinedStm.data[0], addr combinedNstm.data[0], addr pairwise[0])
         simd.gyatsoMultilayerL1(addr pairwise[0], addr net.l1Weight[0][0][0],
             addr l1Sums[0], addr NNUE_NNZ_INDEX_LUT[0][0], addr NNUE_NNZ_COUNT_LUT[0])
     when defined(nnueStats):
@@ -379,13 +457,38 @@ proc updateAccumulator(net: ptr NNUENetwork, board: Board, state: var NNUEState,
         inc j
         state.accFlags[p][j] = AccComputed
 
-proc nnueEvaluate*(net: ptr NNUENetwork, board: Board, state: var NNUEState): int {.inline.} =
+proc updateThreatAccumulator(net: ptr NNUENetwork, state: var NNUEState,
+                             p: Color) {.inline, gcsafe.} =
+    let n = state.current
+    if (state.threatFlags[p][n] and AccComputed) != 0:
+        return
+    if (state.threatFlags[p][n] and AccNeedsRefresh) != 0:
+        net.refreshThreatAccumulator(state.threatPosition[n], state.threatAcc[p][n], p)
+        state.threatFlags[p][n] = AccComputed
+        return
+    var j = n - 1
+    while (state.threatFlags[p][j] and AccComputed) == 0:
+        dec j
+    while j < n:
+        let next = j + 1
+        if (state.threatFlags[p][next] and AccNeedsRefresh) != 0:
+            net.refreshThreatAccumulator(state.threatPosition[next], state.threatAcc[p][next], p)
+        else:
+            net.applyThreatDiff(state.threatPosition[j], state.threatPosition[next],
+                state.threatAcc[p][j], state.threatAcc[p][next], p)
+        j = next
+        state.threatFlags[p][j] = AccComputed
+
+proc nnueEvaluate*(net: ptr NNUENetwork, board: Board, state: var NNUEState): int {.inline, gcsafe.} =
     let ply = state.current
     let us = board.stm
     let them = us.opposite()
     net.updateAccumulator(board, state, us)
     net.updateAccumulator(board, state, them)
-    result = forward(net, state.acc[us][ply], state.acc[them][ply])
+    net.updateThreatAccumulator(state, us)
+    net.updateThreatAccumulator(state, them)
+    result = forward(net, state.acc[us][ply], state.acc[them][ply],
+        state.threatAcc[us][ply], state.threatAcc[them][ply])
 
     # Clamp to safe range
     const MaxEval = MateValue - MaxPly - 100
@@ -576,7 +679,7 @@ proc pushAccumulator*(net: ptr NNUENetwork, board: Board, m: Move,
         deltas[p].addCount = 0
         deltas[p].subCount = 0
     computeDeltaBoth(board, m, deltas)
-
+    state.threatPosition[ply + 1] = applyThreatMove(state.threatPosition[ply], board, m)
 
     for perspective in [White, Black]:
         # The board is at this ply only now, so a pending refresh must be
@@ -593,9 +696,11 @@ proc pushAccumulator*(net: ptr NNUENetwork, board: Board, m: Move,
         if perspective == us and movingPt == King and
                 (m.fromSq.file > 3) != (kingToFile > 3):
             state.accFlags[perspective][ply + 1] = AccNeedsRefresh
+            state.threatFlags[perspective][ply + 1] = AccNeedsRefresh
         else:
             state.accFlags[perspective][ply + 1] = 0
             state.delta[perspective][ply + 1] = deltas[perspective]
+            state.threatFlags[perspective][ply + 1] = 0
 
     inc state.current
 
@@ -608,7 +713,9 @@ proc pushNullMove*(state: var NNUEState) =
     let ply = state.current
     for p in [White, Black]:
         state.accFlags[p][ply + 1] = state.accFlags[p][ply] and AccNeedsRefresh
+        state.threatFlags[p][ply + 1] = state.threatFlags[p][ply] and AccNeedsRefresh
         state.delta[p][ply + 1] = AccumulatorDelta()
+    state.threatPosition[ply + 1] = state.threatPosition[ply]
     inc state.current
 
 proc popNullMove*(state: var NNUEState) {.inline.} =
@@ -618,6 +725,7 @@ proc verifyNNUE*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
     let ply = state.current
     for p in [White, Black]:
         net.updateAccumulator(board, state, p)
+        net.updateThreatAccumulator(state, p)
         var reference: Accumulator
         net.refreshAccumulator(board, reference, p)
         for i in 0..<HL:
@@ -625,3 +733,10 @@ proc verifyNNUE*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
                 $p & " accumulator mismatch at index " & $i &
                 ": incremental=" & $state.acc[p][ply].data[i] &
                 " expected=" & $reference.data[i]
+        var threatReference: Accumulator
+        net.refreshThreatAccumulator(snapshotThreatPosition(board), threatReference, p)
+        for i in 0..<HL:
+            doAssert state.threatAcc[p][ply].data[i] == threatReference.data[i],
+                $p & " threat accumulator mismatch at index " & $i &
+                ": incremental=" & $state.threatAcc[p][ply].data[i] &
+                " expected=" & $threatReference.data[i]
