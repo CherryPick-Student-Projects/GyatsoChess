@@ -630,28 +630,6 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
 
   let bound = if bestScore > alpha: BoundExact else: BoundAlpha
   if not isSingularSearch:
-    if bestMove != NullMove and isQuietMove(b, bestMove):
-      let bonus = getBonus(depth)
-      let malus = -bonus
-      updateHistory(b, bestMove, bonus)
-      if prevPiece >= 0:
-        let bmPiece = ord(b.mailbox[bestMove.fromSq.int])
-        let bmToSq = bestMove.histToSq.int
-        updateContHist(prevPiece, prevToSq, bmPiece, bmToSq, bonus)
-        if prev2Piece >= 0:
-          updateContHist2(prev2Piece, prev2ToSq, bmPiece, bmToSq, bonus)
-        for i in 0 ..< triedQuietsLen:
-          if triedQuiets[i] != bestMove:
-            updateHistory(b, triedQuiets[i], malus)
-            let tPiece = ord(b.mailbox[triedQuiets[i].fromSq.int])
-            updateContHist(prevPiece, prevToSq, tPiece, triedQuiets[i].histToSq.int, malus)
-            if prev2Piece >= 0:
-              updateContHist2(prev2Piece, prev2ToSq, tPiece, triedQuiets[
-                  i].histToSq.int, malus)
-      else:
-        for i in 0 ..< triedQuietsLen:
-          if triedQuiets[i] != bestMove:
-            updateHistory(b, triedQuiets[i], malus)
     let evalToStore2 = if stack[ply].rawEval == Unknown: NoEval else: int16(
         stack[ply].rawEval)
     storeTT(hashVal, bestMove, bestScore.int16, depth.int8, bound, ply, evalToStore2, wasPV)
