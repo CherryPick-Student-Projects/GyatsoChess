@@ -1,9 +1,9 @@
-import coretypes
+import coretypes, threatinputs
 
 const
   ALIGNMENT* = 64
   FT_IN*     = 768   
-  HL*        = 1024  
+  HL*        = 384
   L2_SIZE*   = 16
   L3_SIZE*   = 32
   PAIR_COUNT* = HL div 2
@@ -30,6 +30,7 @@ type
 
   NNUENetwork* = object
     ftWeight* {.align(ALIGNMENT).}: array[FT_IN, array[HL, int16]]
+    threatWeight* {.align(ALIGNMENT).}: array[ThreatInputs, array[HL, int8]]
     ftBias*   {.align(ALIGNMENT).}: array[HL, int16]
     l1Weight* {.align(ALIGNMENT).}: array[HL div 4, array[L2_SIZE, array[4, int8]]]
     l1Bias* {.align(ALIGNMENT).}: array[L2_SIZE, int32]
@@ -62,6 +63,9 @@ type
     ## refresh; resolved no later than the next push from that ply).
     accFlags*: array[Color, array[MaxPly + 1, uint8]]
     delta*: array[Color, array[MaxPly + 1, AccumulatorDelta]]
+    threatAcc*: array[Color, array[MaxPly + 1, Accumulator]]
+    threatFlags*: array[Color, array[MaxPly + 1, uint8]]
+    threatPosition*: array[MaxPly + 1, ThreatPosition]
     ## Per-thread cache of final evaluations keyed by full Zobrist hash.
     ## NNUE output depends only on piece placement and side to move, both
     ## covered by the hash, so a key match reproduces the exact same score.
