@@ -1,8 +1,10 @@
-import coretypes, threatinputs
+import coretypes, bitboard, threatinputs
 
 const
   ALIGNMENT* = 64
-  FT_IN*     = 768   
+  InputBuckets* = 4
+  FtPerBucket* = 768
+  FT_IN*     = FtPerBucket * InputBuckets
   HL*        = 384
   L2_SIZE*   = 16
   L3_SIZE*   = 32
@@ -11,6 +13,16 @@ const
   QB*        = 64    
   EVAL_SCALE* = 400
   EvalCacheSize* = 131072
+
+  KingBucketLayout*: array[32, uint8] = [
+    0'u8, 0, 1, 1,
+    0, 0, 1, 1,
+    2, 2, 2, 2,
+    2, 2, 2, 2,
+    3, 3, 3, 3,
+    3, 3, 3, 3,
+    3, 3, 3, 3,
+    3, 3, 3, 3]
 
 const IsaName* =
   when defined(avx512vnni): "avx512+vnni"
@@ -27,6 +39,10 @@ const
 type
   Accumulator* = object
     data* {.align(ALIGNMENT).}: array[HL, int16]
+
+  FinnyEntry* = object
+    acc*: Accumulator
+    pieces*: array[12, Bitboard]
 
   NNUENetwork* = object
     ftWeight* {.align(ALIGNMENT).}: array[FT_IN, array[HL, int16]]
@@ -66,6 +82,7 @@ type
     threatAcc*: array[Color, array[MaxPly + 1, Accumulator]]
     threatFlags*: array[Color, array[MaxPly + 1, uint8]]
     threatPosition*: array[MaxPly + 1, ThreatPosition]
+    finny*: array[Color, array[InputBuckets, array[2, FinnyEntry]]]
     ## Per-thread cache of final evaluations keyed by full Zobrist hash.
     ## NNUE output depends only on piece placement and side to move, both
     ## covered by the hash, so a key match reproduces the exact same score.

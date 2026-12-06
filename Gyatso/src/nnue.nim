@@ -4,6 +4,12 @@ import simd
 when defined(nnueStats):
     import std/atomics
 
+func kingBucket*(perspective: Color, kingSq: Square): int {.inline.} =
+    var rel = kingSq.int
+    if perspective == Black: rel = rel xor 56
+    if (kingSq.int mod 8) > 3: rel = rel xor 7
+    result = system.int(KingBucketLayout[(rel shr 3) * 4 + (rel and 7)])
+
 func featureIndex*(perspective, pieceColor: Color, pt: PieceType, sq: Square, perspectiveKingSq: Square): int {.inline.} =
     let colorIdx = if perspective == pieceColor: 0 else: 1
     let ptIdx = pt.ord  # Pawn=0..King=5
@@ -11,11 +17,12 @@ func featureIndex*(perspective, pieceColor: Color, pt: PieceType, sq: Square, pe
     # Horizontal mirror: flip file when perspective king is on files e-h
     if (perspectiveKingSq.int mod 8) > 3:
         sqIdx = sqIdx xor 7
-    result = (colorIdx * 6 + ptIdx) * 64 + sqIdx
+    result = kingBucket(perspective, perspectiveKingSq) * FtPerBucket +
+             (colorIdx * 6 + ptIdx) * 64 + sqIdx
 
 const
-    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TIx16x32.bin")
-    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TIx16x32.perm")
+    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TI_4IBx16x32.bin")
+    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TI_4IBx16x32.perm")
     NNUE_RAW_BYTES* = FT_IN * HL * 2 + ThreatInputs * HL + HL * 2 + HL * L2_SIZE +
                      L2_SIZE * 4 + L2_SIZE * L3_SIZE * 4 +
                      L3_SIZE * 4 + L3_SIZE * 4 + 4
@@ -42,8 +49,9 @@ const
 
 static:
     doAssert ThreatInputs == 60144
-    doAssert NNUE_RAW_BYTES == 23694404
-    doAssert NNUE_FILE_BYTES == 23694464
+    doAssert FT_IN == 3072
+    doAssert NNUE_RAW_BYTES == 25463876
+    doAssert NNUE_FILE_BYTES == 25463936
 
 proc readPairwisePermutation(): array[PAIR_COUNT, int] =
     let values = NNUE_PAIRWISE_PERMUTATION.splitWhitespace()
@@ -288,7 +296,7 @@ proc applyDelta(net: ptr NNUENetwork, d: AccumulatorDelta,
     else:
         curr = prev
 
-proc refreshAccumulator*(net: ptr NNUENetwork, board: Board, acc: var Accumulator, perspective: Color) =
+proc refreshAccumulatorScratch*(net: ptr NNUENetwork, board: Board, acc: var Accumulator, perspective: Color) =
     ## Full recompute of accumulator from board state. Features are summed
     ## tile by tile in registers so the accumulator is written once.
     let perspKingSq = board.kingSquare(perspective)
@@ -320,6 +328,78 @@ proc refreshAccumulator*(net: ptr NNUENetwork, board: Board, acc: var Accumulato
                     regs[r] = vecAdd16(regs[r], vecLoad(addr net.ftWeight[f][base + r * CHUNK_SIZE]))
             for r in 0..<TileRegs:
                 vecStore(addr acc.data[base + r * CHUNK_SIZE], regs[r])
+            base += TileSize
+
+proc resetFinny*(net: ptr NNUENetwork, state: var NNUEState) =
+    for p in [White, Black]:
+        for bucket in 0..<InputBuckets:
+            for mirror in 0..<2:
+                state.finny[p][bucket][mirror].acc.data = net.ftBias
+                for i in 0..<12:
+                    state.finny[p][bucket][mirror].pieces[i] = Bitboard(0)
+
+proc refreshAccumulatorCached*(net: ptr NNUENetwork, board: Board,
+                               state: var NNUEState, perspective: Color,
+                               ply: int) =
+    let kingSq = board.kingSquare(perspective)
+    let bucket = kingBucket(perspective, kingSq)
+    let mirror = ord((kingSq.int and 4) != 0)
+    let entry = addr state.finny[perspective][bucket][mirror]
+    let dest = addr state.acc[perspective][ply]
+
+    var adds {.noinit.}: array[32, uint16]
+    var subs {.noinit.}: array[32, uint16]
+    var addCount = 0
+    var subCount = 0
+    for pieceOrd in 0..<12:
+        let piece = Piece(pieceOrd)
+        let current = board.byPiece[pieceOrd]
+        let cached = entry.pieces[pieceOrd]
+        var added = current and not cached
+        while added != Bitboard(0):
+            let sq = poplsb(added)
+            adds[addCount] = uint16(featureIndex(perspective, piece.color,
+                piece.pieceType, sq, kingSq))
+            inc addCount
+        var removed = cached and not current
+        while removed != Bitboard(0):
+            let sq = poplsb(removed)
+            subs[subCount] = uint16(featureIndex(perspective, piece.color,
+                piece.pieceType, sq, kingSq))
+            inc subCount
+        entry.pieces[pieceOrd] = current
+
+    when not defined(simd):
+        for i in 0..<addCount:
+            let f = system.int(adds[i])
+            for o in 0..<HL:
+                entry.acc.data[o] += net.ftWeight[f][o]
+        for i in 0..<subCount:
+            let f = system.int(subs[i])
+            for o in 0..<HL:
+                entry.acc.data[o] -= net.ftWeight[f][o]
+        dest.data = entry.acc.data
+    else:
+        const TileRegs = 12
+        const TileSize = TileRegs * CHUNK_SIZE
+        var base = 0
+        while base < HL:
+            var regs {.noinit.}: array[TileRegs, VEPI16]
+            for r in 0..<TileRegs:
+                regs[r] = vecLoad(addr entry.acc.data[base + r * CHUNK_SIZE])
+            for i in 0..<addCount:
+                let f = system.int(adds[i])
+                for r in 0..<TileRegs:
+                    regs[r] = vecAdd16(regs[r],
+                        vecLoad(addr net.ftWeight[f][base + r * CHUNK_SIZE]))
+            for i in 0..<subCount:
+                let f = system.int(subs[i])
+                for r in 0..<TileRegs:
+                    regs[r] = vecSub16(regs[r],
+                        vecLoad(addr net.ftWeight[f][base + r * CHUNK_SIZE]))
+            for r in 0..<TileRegs:
+                vecStore(addr entry.acc.data[base + r * CHUNK_SIZE], regs[r])
+                vecStore(addr dest.data[base + r * CHUNK_SIZE], regs[r])
             base += TileSize
 
 proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint32,
@@ -408,8 +488,9 @@ proc applyThreatDiff(net: ptr NNUENetwork, diff: ThreatDiff,
 proc refreshState*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
     state.current = 0
     state.threatPosition[0] = snapshotThreatPosition(board)
+    net.resetFinny(state)
     for p in [White, Black]:
-        net.refreshAccumulator(board, state.acc[p][0], p)
+        net.refreshAccumulatorCached(board, state, p, 0)
         state.accFlags[p][0] = AccComputed
         net.refreshThreatAccumulator(state.threatPosition[0], state.threatAcc[p][0], p)
         state.threatFlags[p][0] = AccComputed
@@ -468,7 +549,7 @@ proc updateAccumulator(net: ptr NNUENetwork, board: Board, state: var NNUEState,
     if (state.accFlags[p][n] and AccComputed) != 0:
         return
     if (state.accFlags[p][n] and AccNeedsRefresh) != 0:
-        net.refreshAccumulator(board, state.acc[p][n], p)
+        net.refreshAccumulatorCached(board, state, p, n)
         state.accFlags[p][n] = AccComputed
         return
     var j = n - 1
@@ -543,82 +624,6 @@ proc nnueEvaluate*(net: ptr NNUENetwork, board: Board, state: var NNUEState): in
     const MaxEval = MateValue - MaxPly - 100
     if result > MaxEval: result = MaxEval
     elif result < -MaxEval: result = -MaxEval
-
-func computeDelta(board: Board, m: Move, perspective: Color): AccumulatorDelta {.inline.} =
-    let us = board.stm
-    let them = us.opposite()
-    let fromSq = m.fromSq
-    let toSq = m.toSq
-    let movingPiece = board.mailbox[fromSq.int]
-    let movingPt = movingPiece.pieceType
-    let movingColor = movingPiece.color
-
-    # Get perspective king square for horizontal mirroring
-    let perspKingSq = board.kingSquare(perspective)
-
-    template addSub(a, s: int) =
-        result.adds[result.addCount] = uint16(a)
-        inc result.addCount
-        result.subs[result.subCount] = uint16(s)
-        inc result.subCount
-    template addSubSub(a, s1, s2: int) =
-        addSub(a, s1)
-        result.subs[result.subCount] = uint16(s2)
-        inc result.subCount
-
-    if m.isCastling:
-        let kingFrom = fromSq
-        let rookFrom = toSq
-        let kingTo   = if fromSq.file < rookFrom.file: fromSq.withFile(6) else: fromSq.withFile(2)
-        let rookTo   = if fromSq.file < rookFrom.file: fromSq.withFile(5) else: fromSq.withFile(3)
-
-        let kingAddIdx = featureIndex(perspective, us, King, kingTo,   perspKingSq)
-        let kingSubIdx = featureIndex(perspective, us, King, kingFrom, perspKingSq)
-        let rookAddIdx = featureIndex(perspective, us, Rook, rookTo,   perspKingSq)
-        let rookSubIdx = featureIndex(perspective, us, Rook, rookFrom, perspKingSq)
-
-        addSub(kingAddIdx, kingSubIdx)
-        addSub(rookAddIdx, rookSubIdx)
-
-    elif m.isEnPassant:
-        let capSq = if us == White: (toSq.int - 8).Square else: (toSq.int + 8).Square
-        let addIdx = featureIndex(perspective, us, Pawn, toSq, perspKingSq)
-        let subIdx1 = featureIndex(perspective, us, Pawn, fromSq, perspKingSq)
-        let subIdx2 = featureIndex(perspective, them, Pawn, capSq, perspKingSq)
-        addSubSub(addIdx, subIdx1, subIdx2)
-
-    elif m.isPromotion:
-        let promoPt = case m.promoType
-            of PromoKnight: Knight
-            of PromoBishop: Bishop
-            of PromoRook:   Rook
-            of PromoQueen:  Queen
-        let capturedPiece = board.mailbox[toSq.int]
-        if capturedPiece != NoPiece:
-            let capturedPt    = capturedPiece.pieceType
-            let capturedColor = capturedPiece.color
-            let addIdx  = featureIndex(perspective, us, promoPt, toSq, perspKingSq)
-            let subIdx1 = featureIndex(perspective, us, Pawn, fromSq, perspKingSq)
-            let subIdx2 = featureIndex(perspective, capturedColor, capturedPt, toSq, perspKingSq)
-            addSubSub(addIdx, subIdx1, subIdx2)
-        else:
-            let addIdx = featureIndex(perspective, us, promoPt, toSq, perspKingSq)
-            let subIdx = featureIndex(perspective, us, Pawn, fromSq, perspKingSq)
-            addSub(addIdx, subIdx)
-
-    else:
-        let capturedPiece = board.mailbox[toSq.int]
-        if capturedPiece != NoPiece:
-            let capturedPt    = capturedPiece.pieceType
-            let capturedColor = capturedPiece.color
-            let addIdx  = featureIndex(perspective, movingColor, movingPt, toSq, perspKingSq)
-            let subIdx1 = featureIndex(perspective, movingColor, movingPt, fromSq, perspKingSq)
-            let subIdx2 = featureIndex(perspective, capturedColor, capturedPt, toSq, perspKingSq)
-            addSubSub(addIdx, subIdx1, subIdx2)
-        else:
-            let addIdx = featureIndex(perspective, movingColor, movingPt, toSq, perspKingSq)
-            let subIdx = featureIndex(perspective, movingColor, movingPt, fromSq, perspKingSq)
-            addSub(addIdx, subIdx)
 
 proc computeDeltaBoth(board: Board, m: Move,
                       deltas: var array[Color, AccumulatorDelta]) {.inline.} =
@@ -730,25 +735,30 @@ proc pushAccumulator*(net: ptr NNUENetwork, board: Board, m: Move,
     computeDeltaBoth(board, m, deltas)
     state.threatPosition[ply + 1] = applyThreatMove(state.threatPosition[ply], board, m)
 
+    let kingTo =
+        if m.isCastling:
+            (if m.fromSq.file < m.toSq.file: m.fromSq.withFile(6) else: m.fromSq.withFile(2))
+        else:
+            m.toSq
+    let kingMoved = movingPt == King
+    let mirrorFlips = kingMoved and ((m.fromSq.int and 4) != (kingTo.int and 4))
+    let bucketChanges = kingMoved and kingBucket(us, m.fromSq) != kingBucket(us, kingTo)
+
     for perspective in [White, Black]:
         # The board is at this ply only now, so a pending refresh must be
         # resolved before the next ply can depend on it.
         if (state.accFlags[perspective][ply] and AccNeedsRefresh) != 0:
-            net.refreshAccumulator(board, state.acc[perspective][ply], perspective)
+            net.refreshAccumulatorCached(board, state, perspective, ply)
             state.accFlags[perspective][ply] = AccComputed
 
         state.accFlags[perspective][ply + 1] = 0
-        # Castling is encoded king->rook, so the king's real destination is
-        # the g- or c-file, not toSq.
-        let kingToFile = if m.isCastling: (if m.fromSq.file < m.toSq.file: 6 else: 2)
-                         else: m.toSq.file
-        if perspective == us and movingPt == King and
-                (m.fromSq.file > 3) != (kingToFile > 3):
+        if perspective == us and (mirrorFlips or bucketChanges):
             state.accFlags[perspective][ply + 1] = AccNeedsRefresh
+        else:
+            state.delta[perspective][ply + 1] = deltas[perspective]
+        if perspective == us and mirrorFlips:
             state.threatFlags[perspective][ply + 1] = AccNeedsRefresh
         else:
-            state.accFlags[perspective][ply + 1] = 0
-            state.delta[perspective][ply + 1] = deltas[perspective]
             state.threatFlags[perspective][ply + 1] = 0
 
     inc state.current
@@ -776,7 +786,7 @@ proc verifyNNUE*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
     for p in [White, Black]:
         net.updateAccumulator(board, state, p)
         var reference: Accumulator
-        net.refreshAccumulator(board, reference, p)
+        net.refreshAccumulatorScratch(board, reference, p)
         for i in 0..<HL:
             doAssert state.acc[p][ply].data[i] == reference.data[i],
                 $p & " accumulator mismatch at index " & $i &
