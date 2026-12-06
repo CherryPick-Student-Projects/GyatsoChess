@@ -110,25 +110,31 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     return system.int((info.nodes mod 5)) - 2
 
   let inCheckQ = not b.checkers.isEmpty
-  let rawQEval = evaluate(b, nnue[])
-  let standPat = if inCheckQ: rawQEval
-                 else: clamp(rawQEval + getCorrection(b), -MateThreshold + 1,
-                     MateThreshold - 1)
-  var bestScore = standPat
+  var bestScore = -MateValue + ply
+  var curAlpha = alpha
+  if not inCheckQ:
+    let rawQEval = evaluate(b, nnue[])
+    let standPat = clamp(rawQEval + getCorrection(b), -MateThreshold + 1,
+                         MateThreshold - 1)
+    bestScore = standPat
+    if standPat >= beta:
+      return standPat
+    curAlpha = max(alpha, standPat)
 
-  if standPat >= beta:
-    return standPat
-
-  var curAlpha = max(alpha, standPat)
-
-  let prevPiece = if ply > 0: system.int(stack[ply - 1].piece) else: -1
-  let prevToSq = if ply > 0: stack[ply - 1].move.histToSq.int else: -1
+  let prevPiece = if ply > 0 and stack[ply - 1].move != NullMove:
+                    system.int(stack[ply - 1].piece)
+                  else: -1
+  let prevToSq  = if ply > 0 and stack[ply - 1].move != NullMove:
+                    stack[ply - 1].move.histToSq.int
+                  else: -1
 
   var picker {.noinit.}: MovePicker
   initMovePicker(picker,
     addr b, NullMove, ply, prevPiece, prevToSq,
     -1, -1,
     inCheck = inCheckQ, isQSearch = true)
+
+  var movesSearched = 0
 
   while true:
     let m = picker.next()
@@ -139,6 +145,10 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     # as ttMove, so no other stage yields promotions.)
     if not inCheckQ and m.isPromotion() and picker.stage == StageBadNoisies:
       continue
+
+    inc movesSearched
+    stack[ply].move = m
+    stack[ply].piece = uint8(ord(b.mailbox[m.fromSq.int]))
 
     nnuePush(b, m, nnue[])
     b.makeMove(m)
@@ -151,12 +161,18 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     if info.stopFlag != nil and info.stopFlag[].load(moAcquire):
       return 0
 
+    if inCheckQ and score >= -MateThreshold:
+      picker.skipQuiets()
+
     if score > bestScore:
       bestScore = score
       if score >= beta:
         return bestScore
       if score > curAlpha:
         curAlpha = score
+
+  if inCheckQ and movesSearched == 0:
+    return -MateValue + ply
 
   return bestScore
 
