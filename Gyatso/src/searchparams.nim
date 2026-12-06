@@ -24,7 +24,7 @@ const
   IirShallowTtMargin* = 3
   IirShallowTtReductionNum* = 1
   # Singular Extension
-  SeMinDepth* = 7
+  SeMinDepth* = 8
   SeDepthOffset* = 3
   SeMarginConst* = 0
   SeMarginScale* = 2
@@ -34,6 +34,9 @@ const
   SeDoubleExt* = 2
   SeDoubleMargin* = 20
   SeMultiCutLerp* = 40
+  # Low-depth singular extension
+  LdseMaxDepth* = 7
+  LdseMargin* = 30
   # Negative Extension
   SeNegativeExtTtBeta* = 2
   SeRecaptureExt* = 1
