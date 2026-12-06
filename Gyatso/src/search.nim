@@ -338,8 +338,12 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       else:
         return beta
 
-  let prevPiece = if ply > 0: system.int(stack[ply - 1].piece) else: -1
-  let prevToSq = if ply > 0: stack[ply - 1].move.histToSq.int else: -1
+  let prevPiece = if ply > 0 and stack[ply - 1].move != NullMove:
+                    system.int(stack[ply - 1].piece)
+                  else: -1
+  let prevToSq = if ply > 0 and stack[ply - 1].move != NullMove:
+                   stack[ply - 1].move.histToSq.int
+                 else: -1
   let prev2Piece = if ply >= 2 and stack[ply - 2].move != NullMove: system.int(stack[ply -
       2].piece) else: -1
   let prev2ToSq = if ply >= 2 and stack[ply - 2].move != NullMove: stack[ply -
@@ -593,25 +597,26 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
               let bonus = getBonus(historyDepth)
               let malus = -bonus
               updateHistory(b, m, bonus)
-              if prevPiece >= 0:
+              let hasPrev1 = prevPiece >= 0
+              let hasPrev2 = prev2Piece >= 0
+              if hasPrev1 or hasPrev2:
                 let curPiece = system.int(stack[ply].piece)
                 let curToSq = histToSqInt
-                updateContHist(prevPiece, prevToSq, curPiece, curToSq, bonus)
-                if prev2Piece >= 0:
+                if hasPrev1:
+                  updateContHist(prevPiece, prevToSq, curPiece, curToSq, bonus)
+                if hasPrev2:
                   updateContHist2(prev2Piece, prev2ToSq, curPiece, curToSq, bonus)
-                for i in 0 ..< triedQuietsLen:
-                  if triedQuiets[i] != m:
-                    updateHistory(b, triedQuiets[i], malus)
-                    let tPiece = ord(b.mailbox[triedQuiets[i].fromSq.int])
-                    updateContHist(prevPiece, prevToSq, tPiece, triedQuiets[
-                        i].histToSq.int, malus)
-                    if prev2Piece >= 0:
-                      updateContHist2(prev2Piece, prev2ToSq, tPiece,
-                          triedQuiets[i].histToSq.int, malus)
-              else:
-                for i in 0 ..< triedQuietsLen:
-                  if triedQuiets[i] != m:
-                    updateHistory(b, triedQuiets[i], malus)
+              for i in 0 ..< triedQuietsLen:
+                let tMove = triedQuiets[i]
+                if tMove != m:
+                  updateHistory(b, tMove, malus)
+                  if hasPrev1 or hasPrev2:
+                    let tPiece = ord(b.mailbox[tMove.fromSq.int])
+                    let tToSq = tMove.histToSq.int
+                    if hasPrev1:
+                      updateContHist(prevPiece, prevToSq, tPiece, tToSq, malus)
+                    if hasPrev2:
+                      updateContHist2(prev2Piece, prev2ToSq, tPiece, tToSq, malus)
             let captBonus = getCaptureBonus(depth)
             if isCap:
               updateCaptureHistory(b, m, captBonus)
