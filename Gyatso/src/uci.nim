@@ -12,6 +12,9 @@ import threads
 import searchparams
 import genfens
 import threatinputs
+import evaluate
+import nnue
+import nnuetypes
 
 const moSeqCst = moSequentiallyConsistent
 
@@ -318,6 +321,14 @@ proc handleDumpThreats(fen: string) =
       line.add(" " & $(features[i] div uint32(ThreatBufferSize)))
     reply line
 
+proc handleNNUEEval(board: Board) =
+  var state: ref NNUEState
+  new(state)
+  refreshNNUE(board, state[])
+  let bucket = outputBucket(board)
+  let raw = nnueEvaluate(gNetwork, board, state[])
+  reply "info string obucket " & $bucket & " raw " & $raw
+
 proc stopSearch() =
   gThreadPool.stopFlag.store(true, moRelease)
 
@@ -363,6 +374,9 @@ proc runUciLoop*() =
 
     of "d":
       reply currentBoard.toFen()
+
+    of "nnueeval":
+      handleNNUEEval(currentBoard)
 
     else:
       if line.startsWith("setoption "):

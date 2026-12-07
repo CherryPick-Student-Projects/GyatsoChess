@@ -20,12 +20,18 @@ func featureIndex*(perspective, pieceColor: Color, pt: PieceType, sq: Square, pe
     result = kingBucket(perspective, perspectiveKingSq) * FtPerBucket +
              (colorIdx * 6 + ptIdx) * 64 + sqIdx
 
+func outputBucket*(board: Board): int {.inline.} =
+    result = (board.occupied.popcount() - 2) div OutputBucketDivisor
+    if result < 0: result = 0
+    elif result >= OutputBuckets: result = OutputBuckets - 1
+
 const
-    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TI_4IBx16x32.bin")
-    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TI_4IBx16x32.perm")
-    NNUE_RAW_BYTES* = FT_IN * HL * 2 + ThreatInputs * HL + HL * 2 + HL * L2_SIZE +
-                     L2_SIZE * 4 + L2_SIZE * L3_SIZE * 4 +
-                     L3_SIZE * 4 + L3_SIZE * 4 + 4
+    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TI_4IBx16x32_8OB.bin")
+    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TI_4IBx16x32_8OB.perm")
+    NNUE_RAW_BYTES* = FT_IN * HL * 2 + ThreatInputs * HL + HL * 2 +
+                     OutputBuckets * (HL * L2_SIZE + L2_SIZE * 4 +
+                     L2_SIZE * L3_SIZE * 4 + L3_SIZE * 4 +
+                     L3_SIZE * 4 + 4)
     NNUE_PADDING_BYTES* = (64 - NNUE_RAW_BYTES mod 64) mod 64
     NNUE_FILE_BYTES* = NNUE_RAW_BYTES + NNUE_PADDING_BYTES
     NNUE_NNZ_INDEX_LUT: array[256, array[8, uint16]] = block:
@@ -50,8 +56,9 @@ const
 static:
     doAssert ThreatInputs == 60144
     doAssert FT_IN == 3072
-    doAssert NNUE_RAW_BYTES == 25463876
-    doAssert NNUE_FILE_BYTES == 25463936
+    doAssert (32 - 2) div OutputBucketDivisor == OutputBuckets - 1
+    doAssert NNUE_RAW_BYTES == 25523488
+    doAssert NNUE_FILE_BYTES == 25523520
 
 proc readPairwisePermutation(): array[PAIR_COUNT, int] =
     let values = NNUE_PAIRWISE_PERMUTATION.splitWhitespace()
@@ -76,8 +83,9 @@ when defined(nnueStats):
     var nnueStatsSampleCounter {.global.}: Atomic[system.uint64]
     var nnueStatsNonzeroBlocks {.global.}: Atomic[system.uint64]
     var nnueStatsActivationCounts {.global.}: array[PAIR_COUNT, Atomic[system.uint64]]
+    var nnueStatsBucketCounts {.global.}: array[OutputBuckets, Atomic[system.uint64]]
 
-    proc recordPairwiseStats(inputs: ptr uint8) {.inline.} =
+    proc recordPairwiseStats(inputs: ptr uint8, bucket: int) {.inline.} =
         let ticket = nnueStatsEvalCounter.fetchAdd(1'u64, moRelaxed)
         if (ticket and NNUE_STATS_SAMPLE_MASK) == 0:
             let values = cast[ptr UncheckedArray[uint8]](inputs)
@@ -93,6 +101,7 @@ when defined(nnueStats):
                     inc activeBlocks
             discard nnueStatsNonzeroBlocks.fetchAdd(activeBlocks, moRelaxed)
             discard nnueStatsSampleCounter.fetchAdd(1'u64, moRelaxed)
+            discard nnueStatsBucketCounts[bucket].fetchAdd(1'u64, moRelaxed)
 
     proc writeNNUEActivationStats*(path: string) =
         let samples = nnueStatsSampleCounter.load(moRelaxed)
@@ -103,6 +112,9 @@ when defined(nnueStats):
         defer: output.close()
         output.writeLine("# samples " & $samples)
         output.writeLine("# nonzero_blocks " & $blocks)
+        for bucket in 0..<OutputBuckets:
+            output.writeLine("# output_bucket " & $bucket & " " &
+                $nnueStatsBucketCounts[bucket].load(moRelaxed))
         for i in 0..<PAIR_COUNT:
             output.writeLine($i & " " & $nnueStatsActivationCounts[i].load(moRelaxed))
 
@@ -162,51 +174,59 @@ proc loadNetworkFromBytes*(net: ptr NNUENetwork, data: string) =
         let permutedHidden = side * PAIR_COUNT + newIndexByOld[pair]
         net.ftBias[permutedHidden] = data.readI16(offset)
 
-    for output in 0..<L2_SIZE:
-        for oldInput in 0..<HL:
-            let side = oldInput div PAIR_COUNT
-            let pair = oldInput mod PAIR_COUNT
-            let input = side * PAIR_COUNT + newIndexByOld[pair]
-            net.l1Weight[input div 4][output][input mod 4] = data.readI8(offset)
+    for bucket in 0..<OutputBuckets:
+        for output in 0..<L2_SIZE:
+            for oldInput in 0..<HL:
+                let side = oldInput div PAIR_COUNT
+                let pair = oldInput mod PAIR_COUNT
+                let input = side * PAIR_COUNT + newIndexByOld[pair]
+                net.l1Weight[bucket][input div 4][output][input mod 4] = data.readI8(offset)
 
-    for output in 0..<L2_SIZE:
-        net.l1Bias[output] = data.readI32(offset)
+    for bucket in 0..<OutputBuckets:
+        for output in 0..<L2_SIZE:
+            net.l1Bias[bucket][output] = data.readI32(offset)
 
-    for output in 0..<L3_SIZE:
-        for input in 0..<L2_SIZE:
-            net.l2Weight[input][output] = data.readI32(offset)
+    for bucket in 0..<OutputBuckets:
+        for output in 0..<L3_SIZE:
+            for input in 0..<L2_SIZE:
+                net.l2Weight[bucket][input][output] = data.readI32(offset)
 
-    for output in 0..<L3_SIZE:
-        net.l2Bias[output] = data.readI32(offset)
+    for bucket in 0..<OutputBuckets:
+        for output in 0..<L3_SIZE:
+            net.l2Bias[bucket][output] = data.readI32(offset)
 
-    for input in 0..<L3_SIZE:
-        net.l3Weight[input] = data.readI32(offset)
-    net.l3Bias = data.readI32(offset)
+    for bucket in 0..<OutputBuckets:
+        for input in 0..<L3_SIZE:
+            net.l3Weight[bucket][input] = data.readI32(offset)
+
+    for bucket in 0..<OutputBuckets:
+        net.l3Bias[bucket] = data.readI32(offset)
 
     doAssert offset == NNUE_RAW_BYTES
 
-    net.l2Int32Safe = true
-    for output in 0..<L3_SIZE:
-        var bound = int64(net.l2Bias[output])
-        if bound < 0: bound = -bound
-        for input in 0..<L2_SIZE:
-            var weight = int64(net.l2Weight[input][output])
-            if weight < 0: weight = -weight
-            bound += int64(QB * QB) * weight
-        if bound > int64(high(int32)):
-            net.l2Int32Safe = false
+    for bucket in 0..<OutputBuckets:
+        net.l2Int32Safe[bucket] = true
+        for output in 0..<L3_SIZE:
+            var bound = int64(net.l2Bias[bucket][output])
+            if bound < 0: bound = -bound
+            for input in 0..<L2_SIZE:
+                var weight = int64(net.l2Weight[bucket][input][output])
+                if weight < 0: weight = -weight
+                bound += int64(QB * QB) * weight
+            if bound > int64(high(int32)):
+                net.l2Int32Safe[bucket] = false
 
-    net.l2Int16Safe = net.l2Int32Safe
-    for output in 0..<L3_SIZE:
-        for input in 0..<L2_SIZE:
-            let w = net.l2Weight[input][output]
-            if w < int32(low(int16)) or w > int32(high(int16)):
-                net.l2Int16Safe = false
-    if net.l2Int16Safe:
-        for pair in 0..<(L2_SIZE div 2):
-            for output in 0..<L3_SIZE:
-                net.l2WeightPacked[pair][output][0] = int16(net.l2Weight[pair * 2][output])
-                net.l2WeightPacked[pair][output][1] = int16(net.l2Weight[pair * 2 + 1][output])
+        net.l2Int16Safe[bucket] = net.l2Int32Safe[bucket]
+        for output in 0..<L3_SIZE:
+            for input in 0..<L2_SIZE:
+                let w = net.l2Weight[bucket][input][output]
+                if w < int32(low(int16)) or w > int32(high(int16)):
+                    net.l2Int16Safe[bucket] = false
+        if net.l2Int16Safe[bucket]:
+            for pair in 0..<(L2_SIZE div 2):
+                for output in 0..<L3_SIZE:
+                    net.l2WeightPacked[bucket][pair][output][0] = int16(net.l2Weight[bucket][pair * 2][output])
+                    net.l2WeightPacked[bucket][pair][output][1] = int16(net.l2Weight[bucket][pair * 2 + 1][output])
 
 proc loadNetworkFromStream*(net: ptr NNUENetwork, s: Stream) =
     net.loadNetworkFromBytes(s.readAll())
@@ -496,7 +516,7 @@ proc refreshState*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
         state.threatFlags[p][0] = AccComputed
 
 proc forward*(net: ptr NNUENetwork, stmAcc, nstmAcc,
-              stmThreat, nstmThreat: var Accumulator): int {.inline.} =
+              stmThreat, nstmThreat: var Accumulator, bucket: int): int {.inline.} =
     var pairwise {.noinit.}: array[HL, uint8]
     var l1Sums {.noinit.}: array[L2_SIZE, int32]
     when defined(avx512) or defined(avx2) or defined(neon) or defined(arm64) or defined(aarch64):
@@ -504,38 +524,38 @@ proc forward*(net: ptr NNUENetwork, stmAcc, nstmAcc,
         let nnzCount = simd.gyatsoPairwiseNnz(addr stmAcc.data[0], addr nstmAcc.data[0],
             addr stmThreat.data[0], addr nstmThreat.data[0], addr pairwise[0], addr blocks[0],
             addr NNUE_NNZ_INDEX_LUT[0][0], addr NNUE_NNZ_COUNT_LUT[0])
-        simd.gyatsoMultilayerL1Blocks(addr pairwise[0], addr net.l1Weight[0][0][0],
+        simd.gyatsoMultilayerL1Blocks(addr pairwise[0], addr net.l1Weight[bucket][0][0][0],
             addr l1Sums[0], addr blocks[0], nnzCount)
     else:
         simd.gyatsoPairwise(addr stmAcc.data[0], addr nstmAcc.data[0],
             addr stmThreat.data[0], addr nstmThreat.data[0], addr pairwise[0])
-        simd.gyatsoMultilayerL1(addr pairwise[0], addr net.l1Weight[0][0][0],
+        simd.gyatsoMultilayerL1(addr pairwise[0], addr net.l1Weight[bucket][0][0][0],
             addr l1Sums[0], addr NNUE_NNZ_INDEX_LUT[0][0], addr NNUE_NNZ_COUNT_LUT[0])
     when defined(nnueStats):
-        recordPairwiseStats(addr pairwise[0])
+        recordPairwiseStats(addr pairwise[0], bucket)
 
     var l1Out {.noinit.}: array[L2_SIZE, int32]
     for i in 0..<L2_SIZE:
-        let scaled = (l1Sums[i] + net.l1Bias[i]) shr 8
+        let scaled = (l1Sums[i] + net.l1Bias[bucket][i]) shr 8
         let clipped = clamp(scaled, 0, QB.int32)
         l1Out[i] = clipped * clipped
 
     var l2Out {.noinit.}: array[L3_SIZE, int32]
     when defined(avx512) or defined(avx2):
-        if net.l2Int16Safe:
-            simd.gyatsoMultilayerL2Madd(addr l1Out[0], addr net.l2WeightPacked[0][0][0],
-                addr net.l2Bias[0], addr l2Out[0], int32(QB * QB * QB))
+        if net.l2Int16Safe[bucket]:
+            simd.gyatsoMultilayerL2Madd(addr l1Out[0], addr net.l2WeightPacked[bucket][0][0][0],
+                addr net.l2Bias[bucket][0], addr l2Out[0], int32(QB * QB * QB))
         else:
-            simd.gyatsoMultilayerL2(addr l1Out[0], addr net.l2Weight[0][0],
-                addr net.l2Bias[0], addr l2Out[0], int32(QB * QB * QB),
-                int32(ord(net.l2Int32Safe)))
+            simd.gyatsoMultilayerL2(addr l1Out[0], addr net.l2Weight[bucket][0][0],
+                addr net.l2Bias[bucket][0], addr l2Out[0], int32(QB * QB * QB),
+                int32(ord(net.l2Int32Safe[bucket])))
     else:
-        simd.gyatsoMultilayerL2(addr l1Out[0], addr net.l2Weight[0][0],
-            addr net.l2Bias[0], addr l2Out[0], int32(QB * QB * QB),
-            int32(ord(net.l2Int32Safe)))
+        simd.gyatsoMultilayerL2(addr l1Out[0], addr net.l2Weight[bucket][0][0],
+            addr net.l2Bias[bucket][0], addr l2Out[0], int32(QB * QB * QB),
+            int32(ord(net.l2Int32Safe[bucket])))
 
     let output = simd.gyatsoMultilayerOutput(addr l2Out[0],
-        addr net.l3Weight[0], net.l3Bias)
+        addr net.l3Weight[bucket][0], net.l3Bias[bucket])
 
     return system.int(output * int64(EVAL_SCALE) div int64(QB * QB * QB * QB))
 
@@ -617,8 +637,9 @@ proc nnueEvaluate*(net: ptr NNUENetwork, board: Board, state: var NNUEState): in
     net.updateAccumulator(board, state, us)
     net.updateAccumulator(board, state, them)
     net.updateThreatAccumulators(state)
+    let bucket = outputBucket(board)
     result = forward(net, state.acc[us][ply], state.acc[them][ply],
-        state.threatAcc[us][ply], state.threatAcc[them][ply])
+        state.threatAcc[us][ply], state.threatAcc[them][ply], bucket)
 
     # Clamp to safe range
     const MaxEval = MateValue - MaxPly - 100

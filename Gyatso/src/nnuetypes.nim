@@ -3,6 +3,8 @@ import coretypes, bitboard, threatinputs
 const
   ALIGNMENT* = 64
   InputBuckets* = 4
+  OutputBuckets* = 8
+  OutputBucketDivisor* = (32 + OutputBuckets - 1) div OutputBuckets
   FtPerBucket* = 768
   FT_IN*     = FtPerBucket * InputBuckets
   HL*        = 384
@@ -48,15 +50,15 @@ type
     ftWeight* {.align(ALIGNMENT).}: array[FT_IN, array[HL, int16]]
     threatWeight* {.align(ALIGNMENT).}: array[ThreatInputs, array[HL, int8]]
     ftBias*   {.align(ALIGNMENT).}: array[HL, int16]
-    l1Weight* {.align(ALIGNMENT).}: array[HL div 4, array[L2_SIZE, array[4, int8]]]
-    l1Bias* {.align(ALIGNMENT).}: array[L2_SIZE, int32]
-    l2Weight* {.align(ALIGNMENT).}: array[L2_SIZE, array[L3_SIZE, int32]]
-    l2Bias* {.align(ALIGNMENT).}: array[L3_SIZE, int32]
-    l3Weight* {.align(ALIGNMENT).}: array[L3_SIZE, int32]
-    l3Bias*: int32
-    l2Int32Safe*: bool
-    l2Int16Safe*: bool
-    l2WeightPacked* {.align(ALIGNMENT).}: array[L2_SIZE div 2, array[L3_SIZE, array[2, int16]]]
+    l1Weight* {.align(ALIGNMENT).}: array[OutputBuckets, array[HL div 4, array[L2_SIZE, array[4, int8]]]]
+    l1Bias* {.align(ALIGNMENT).}: array[OutputBuckets, array[L2_SIZE, int32]]
+    l2Weight* {.align(ALIGNMENT).}: array[OutputBuckets, array[L2_SIZE, array[L3_SIZE, int32]]]
+    l2Bias* {.align(ALIGNMENT).}: array[OutputBuckets, array[L3_SIZE, int32]]
+    l3Weight* {.align(ALIGNMENT).}: array[OutputBuckets, array[L3_SIZE, int32]]
+    l3Bias*: array[OutputBuckets, int32]
+    l2Int32Safe*: array[OutputBuckets, bool]
+    l2Int16Safe*: array[OutputBuckets, bool]
+    l2WeightPacked* {.align(ALIGNMENT).}: array[OutputBuckets, array[L2_SIZE div 2, array[L3_SIZE, array[2, int16]]]]
 
   EvalCacheEntry* = uint64  ## upper 48 hash bits | uint16(eval)
 
