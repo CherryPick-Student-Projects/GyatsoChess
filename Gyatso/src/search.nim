@@ -426,41 +426,46 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
     var singularExtension = 0
     if movesSearched == 0 and
        not isSingularSearch and
-       depth >= SeMinDepth and
        ply > 0 and
        hasTT and
        ttMove != NullMove and
-       m == ttMove and
-       ttDepth >= depth - SeDepthOffset and
-       ttBound != BoundAlpha and
-       abs(ttScore) < MateThreshold:
+       m == ttMove:
 
-      let sBeta = ttScore - SeMarginConst - SeMarginScale * depth
-      let sAlpha = sBeta - 1
-      let sDepth = (depth - SeDepthSub) div SeDepthDiv
+      if depth >= SeMinDepth and
+         ttDepth >= depth - SeDepthOffset and
+         ttBound != BoundAlpha and
+         abs(ttScore) < MateThreshold:
+        let sBeta = ttScore - SeMarginConst - SeMarginScale * depth
+        let sAlpha = sBeta - 1
+        let sDepth = (depth - SeDepthSub) div SeDepthDiv
 
-      let singularScore = negamax[false](b, sDepth, sAlpha, sBeta, ply, info, stack,
-                                         cutnode = cutnode, skipNullMove = true,
-                                         excludedMove = ttMove)
-      info.pvLen[ply] = 0
+        let singularScore = negamax[false](b, sDepth, sAlpha, sBeta, ply, info, stack,
+                                           cutnode = cutnode, skipNullMove = true,
+                                           excludedMove = ttMove)
+        info.pvLen[ply] = 0
 
-      if stopFlag != nil and stopFlag[].load(moAcquire):
-        return 0
+        if stopFlag != nil and stopFlag[].load(moAcquire):
+          return 0
 
-      if singularScore < sBeta:
-        if not pvNode and singularScore < sBeta - SeDoubleMargin:
-          singularExtension = SeDoubleExt
-        else:
-          singularExtension = SePositiveExt
-      elif singularScore >= beta:
-        return intLerp[100](singularScore, beta, SeMultiCutLerp)
-      elif ttScore >= beta:
-        singularExtension = -SeNegativeExtTtBeta
+        if singularScore < sBeta:
+          if not pvNode and singularScore < sBeta - SeDoubleMargin:
+            singularExtension = SeDoubleExt
+          else:
+            singularExtension = SePositiveExt
+        elif singularScore >= beta:
+          return intLerp[100](singularScore, beta, SeMultiCutLerp)
+        elif ttScore >= beta:
+          singularExtension = -SeNegativeExtTtBeta
 
-      # Recapture extension
-      if singularExtension > 0 and prevToSq >= 0 and
-          histToSqInt == prevToSq:
-        singularExtension = min(singularExtension + SeRecaptureExt, SeRecaptureCap)
+        # Recapture extension
+        if singularExtension > 0 and prevToSq >= 0 and
+            histToSqInt == prevToSq:
+          singularExtension = min(singularExtension + SeRecaptureExt, SeRecaptureCap)
+      elif depth <= LdseMaxDepth and
+           not inCheck and
+           staticEval <= alpha - LdseMargin and
+           ttBound == BoundBeta:
+        singularExtension = SePositiveExt
 
     stack[ply].move = m
     stack[ply].piece = uint8(ord(b.mailbox[m.fromSq.int]))
