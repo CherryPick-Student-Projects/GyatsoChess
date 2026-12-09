@@ -2,7 +2,7 @@ import coretypes, bitboard, threatinputs
 
 const
   ALIGNMENT* = 64
-  InputBuckets* = 4
+  InputBuckets* = 16
   FtPerBucket* = 768
   FT_IN*     = FtPerBucket * InputBuckets
   HL*        = 384
@@ -15,14 +15,14 @@ const
   EvalCacheSize* = 131072
 
   KingBucketLayout*: array[32, uint8] = [
-    0'u8, 0, 1, 1,
-    0, 0, 1, 1,
-    2, 2, 2, 2,
-    2, 2, 2, 2,
-    3, 3, 3, 3,
-    3, 3, 3, 3,
-    3, 3, 3, 3,
-    3, 3, 3, 3]
+    0'u8, 1, 2, 3,
+    4, 5, 6, 7,
+    8, 9, 10, 11,
+    8, 9, 10, 11,
+    12, 12, 13, 13,
+    12, 12, 13, 13,
+    14, 14, 15, 15,
+    14, 14, 15, 15]
 
 const IsaName* =
   when defined(avx512vnni): "avx512+vnni"
