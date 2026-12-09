@@ -21,8 +21,8 @@ func featureIndex*(perspective, pieceColor: Color, pt: PieceType, sq: Square, pe
              (colorIdx * 6 + ptIdx) * 64 + sqIdx
 
 const
-    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TI_4IBx16x32.bin")
-    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TI_4IBx16x32.perm")
+    NNUE_EMBEDDED* = staticRead("../Net/GyatsoNet384TI_16IBx16x32.bin")
+    NNUE_PAIRWISE_PERMUTATION = staticRead("../Net/GyatsoNet384TI_16IBx16x32.perm")
     NNUE_RAW_BYTES* = FT_IN * HL * 2 + ThreatInputs * HL + HL * 2 + HL * L2_SIZE +
                      L2_SIZE * 4 + L2_SIZE * L3_SIZE * 4 +
                      L3_SIZE * 4 + L3_SIZE * 4 + 4
@@ -49,9 +49,10 @@ const
 
 static:
     doAssert ThreatInputs == 60144
-    doAssert FT_IN == 3072
-    doAssert NNUE_RAW_BYTES == 25463876
-    doAssert NNUE_FILE_BYTES == 25463936
+    doAssert InputBuckets == 16
+    doAssert FT_IN == 12288
+    doAssert NNUE_RAW_BYTES == 32541764
+    doAssert NNUE_FILE_BYTES == 32541824
 
 proc readPairwisePermutation(): array[PAIR_COUNT, int] =
     let values = NNUE_PAIRWISE_PERMUTATION.splitWhitespace()
