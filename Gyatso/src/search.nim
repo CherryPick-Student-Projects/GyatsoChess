@@ -337,6 +337,12 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
           return beta
       else:
         return beta
+    elif not pvNode and
+         nullScore >= beta - NmpNearMissMargin and
+         depth >= NmpNearMissMinDepth and
+         abs(beta) < MateThreshold and
+         nullScore > -MateThreshold:
+      dec depth
 
   let prevPiece = if ply > 0: system.int(stack[ply - 1].piece) else: -1
   let prevToSq = if ply > 0: stack[ply - 1].move.histToSq.int else: -1
