@@ -112,6 +112,7 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
   let inCheckQ = not b.checkers.isEmpty
   var bestScore = -MateValue + ply
   var curAlpha = alpha
+  var futility = -Infinity
   if not inCheckQ:
     let rawQEval = evaluate(b, nnue[])
     let standPat = clamp(rawQEval + getCorrection(b), -MateThreshold + 1,
@@ -120,6 +121,7 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     if standPat >= beta:
       return standPat
     curAlpha = max(alpha, standPat)
+    futility = min(standPat + QsFpMargin, MateThreshold - 1)
 
   let prevPiece = if ply > 0 and stack[ply - 1].move != NullMove:
                     system.int(stack[ply - 1].piece)
@@ -144,6 +146,14 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
     # StageBadNoisies they already failed it. (qsearch passes NullMove
     # as ttMove, so no other stage yields promotions.)
     if not inCheckQ and m.isPromotion() and picker.stage == StageBadNoisies:
+      continue
+
+    # Qsearch futility pruning
+    if not inCheckQ and
+       futility <= curAlpha and
+       not see(b, m, 1):
+      if bestScore < futility:
+        bestScore = futility
       continue
 
     inc movesSearched
