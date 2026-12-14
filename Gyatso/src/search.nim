@@ -299,14 +299,14 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
   if depth >= NmpMinDepth and
      ply >= NmpMinPly and
      staticEval != Unknown and
-     staticEval >= beta and
+     staticEval >= beta - NmpDepthScale * depth and
      (ply == 0 or stack[ply - 1].move != NullMove) and
      not inCheck and
      hasNonPawnKingPiece(b) and
      not skipNullMove and
      not isSingularSearch and
      not ttWinningCapture:
-    let evalMargin = (staticEval - beta) div NMPEvalMargin
+    let evalMargin = max(0, (staticEval - beta) div NMPEvalMargin)
     let R = NmpBaseR + depth div NmpDepthDiv + min(3, evalMargin) # 2 + depth/4 + min(3, evalMargin)
 
     stack[ply].move = NullMove
