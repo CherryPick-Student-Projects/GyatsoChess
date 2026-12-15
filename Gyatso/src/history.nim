@@ -15,6 +15,8 @@ const
   CaptBonusMax* = 400
   PawnHistSize* = 2048
   PawnHistMask* = system.uint64(PawnHistSize - 1)
+  DominanceSize* = 65536
+  DominanceMask* = system.uint64(DominanceSize - 1)
   
 type
   HistoryTable* = array[2, array[64, array[64, array[2, array[2, int16]]]]]
@@ -32,6 +34,7 @@ type HistoryData* = object
   nonPawnCorrHist*: NonPawnCorrHist
   captureHistory*: CaptureHistoryTable
   pawnHistory*: PawnHistory
+  dominance*: array[DominanceSize, uint8]
 
 var gHistData* {.threadvar.}: ptr HistoryData
 
@@ -182,6 +185,24 @@ proc prefetchCorrection*(b: Board) {.inline.} =
       system.int(b.nonPawnHash[0].uint64 and CorrHistMask)])
   corrPrefetch(addr gHistData.nonPawnCorrHist[1][side][
       system.int(b.nonPawnHash[1].uint64 and CorrHistMask)])
+
+proc getDominance*(key: uint64): int {.inline.} =
+  if gHistData == nil: return 0
+  system.int(gHistData.dominance[system.int(key and DominanceMask)])
+
+proc updateDominance*(key: uint64, gap: int) {.inline.} =
+  if gHistData == nil: return
+  let idx = system.int(key and DominanceMask)
+  let stored = system.int(gHistData.dominance[idx])
+  let encoded = clamp(gap, 0, 254) + 1
+  if stored == 0:
+    gHistData.dominance[idx] = uint8(encoded)
+  else:
+    gHistData.dominance[idx] = uint8((stored * 3 + encoded) div 4)
+
+proc prefetchDominance*(key: uint64) {.inline.} =
+  if gHistData == nil: return
+  corrPrefetch(addr gHistData.dominance[system.int(key and DominanceMask)])
 
 proc updateCorrEntry(entry: var int16, newWeight, scaledDiff: int) {.inline.} =
   let old = system.int(entry)

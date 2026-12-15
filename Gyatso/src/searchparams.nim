@@ -40,6 +40,10 @@ const
   LdseMargin* = 30
   LdseDoubleMargin* = 45
   LdseDoubleDepthOffset* = 3
+  # Dominance memory
+  DominanceMinDepth* = 4
+  DominanceHigh* = 96
+  DominanceLow* = 16
   # Negative Extension
   SeNegativeExtTtBeta* = 2
   SeRecaptureExt* = 1

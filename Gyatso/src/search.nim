@@ -261,6 +261,8 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
   if depth <= 0:
     return qSearch(b, alpha, beta, ply, info, stack)
 
+  let dominance = getDominance(hashVal)
+
   if inCheck:
     stack[ply].staticEval = Unknown
     stack[ply].rawEval = Unknown
@@ -362,8 +364,14 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
     inCheck = inCheck, isQSearch = false)
 
   var bestScore = -Infinity
+  var secondBestScore = -Infinity
   var curAlpha = alpha
   var bestMove = NullMove
+  var lmpAdjust = 0
+  if dominance >= DominanceHigh:
+    lmpAdjust = -1
+  elif dominance != 0 and dominance <= DominanceLow:
+    lmpAdjust = 1
 
   var triedQuiets {.noinit.}: array[128, Move]
   var triedQuietsLen = 0
@@ -406,7 +414,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
        not pvNode and
        isQuiet and
        curAlpha < MateThreshold and
-       movesSearched >= LmpTable[depth]:
+       movesSearched >= LmpTable[depth] + lmpAdjust:
       picker.skipQuiets()
       continue
 
@@ -500,6 +508,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
     b.makeMove(m)
     prefetchEvalCache(nnue[], cast[system.uint64](b.hash))
     prefetchCorrection(b)
+    prefetchDominance(cast[system.uint64](b.hash))
 
     # Check Extension and Singular Extension
     let givesCheck = not b.checkers.isEmpty
@@ -543,6 +552,10 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
           if prevPiece >= 0:
             histAdj += 2 * getContHistScore(prevPiece, prevToSq, curPiece, curToSq)
           reduction -= histAdj div 8192
+          if dominance >= DominanceHigh:
+            inc reduction
+          elif dominance != 0 and dominance <= DominanceLow:
+            dec reduction
 
         # TT-PV reduction
         if wasPV:
@@ -598,6 +611,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
     inc movesSearched
 
     if score > bestScore:
+      secondBestScore = bestScore
       bestScore = score
       if score > curAlpha:
         curAlpha = score
@@ -649,6 +663,8 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
                 MateThreshold and score > staticEval:
               updateCorrection(b, depth, score - staticEval)
           return bestScore
+    elif score > secondBestScore:
+      secondBestScore = score
 
     # Record tried quiet/capture moves that did not cause a cutoff
     if isQuiet:
@@ -678,6 +694,13 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
        (bestMove == NullMove or isQuietMove(b, bestMove)) and
        not (bound == BoundAlpha and bestScore >= staticEval):
       updateCorrection(b, depth, bestScore - staticEval)
+
+  if not isSingularSearch and
+     depth >= DominanceMinDepth and
+     movesSearched >= 2 and
+     abs(bestScore) < MateThreshold and
+     abs(secondBestScore) < MateThreshold:
+    updateDominance(hashVal, bestScore - secondBestScore)
   return bestScore
 
 proc elapsedMs(info: SearchInfo): int64 {.inline.} =
