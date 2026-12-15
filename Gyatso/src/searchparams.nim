@@ -18,6 +18,7 @@ const
   FpDepth* = 8
   FpMarginConst* = 75
   FpMarginScale* = 75
+  QsFpMargin* = 150
   # Internal Iterative Reduction
   IirMinDepth* = 4
   IirShallowTtMinDepth* = 8
