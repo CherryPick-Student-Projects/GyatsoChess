@@ -43,7 +43,6 @@ const
   # Dominance memory
   DominanceMinDepth* = 4
   DominanceHigh* = 96
-  DominanceLow* = 16
   # Negative Extension
   SeNegativeExtTtBeta* = 2
   SeRecaptureExt* = 1

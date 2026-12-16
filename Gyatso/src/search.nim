@@ -367,11 +367,6 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
   var secondBestScore = -Infinity
   var curAlpha = alpha
   var bestMove = NullMove
-  var lmpAdjust = 0
-  if dominance >= DominanceHigh:
-    lmpAdjust = -1
-  elif dominance != 0 and dominance <= DominanceLow:
-    lmpAdjust = 1
 
   var triedQuiets {.noinit.}: array[128, Move]
   var triedQuietsLen = 0
@@ -414,7 +409,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
        not pvNode and
        isQuiet and
        curAlpha < MateThreshold and
-       movesSearched >= LmpTable[depth] + lmpAdjust:
+       movesSearched >= LmpTable[depth]:
       picker.skipQuiets()
       continue
 
@@ -554,8 +549,6 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
           reduction -= histAdj div 8192
           if dominance >= DominanceHigh:
             inc reduction
-          elif dominance != 0 and dominance <= DominanceLow:
-            dec reduction
 
         # TT-PV reduction
         if wasPV:
@@ -696,6 +689,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       updateCorrection(b, depth, bestScore - staticEval)
 
   if not isSingularSearch and
+     bound == BoundExact and
      depth >= DominanceMinDepth and
      movesSearched >= 2 and
      abs(bestScore) < MateThreshold and

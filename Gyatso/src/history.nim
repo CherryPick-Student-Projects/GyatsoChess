@@ -15,7 +15,8 @@ const
   CaptBonusMax* = 400
   PawnHistSize* = 2048
   PawnHistMask* = system.uint64(PawnHistSize - 1)
-  DominanceSize* = 65536
+  DominanceBits* = 18
+  DominanceSize* = 1 shl DominanceBits
   DominanceMask* = system.uint64(DominanceSize - 1)
   
 type
@@ -26,6 +27,12 @@ type
   CaptureHistoryTable* = array[12, array[64, array[6, int16]]]
   PawnHistory* = array[PawnHistSize, array[12, array[64, int16]]]
 
+type
+  DominanceEntry* = object
+    sig*: uint16
+    gap*: uint8
+    pad*: uint8
+
 type HistoryData* = object
   historyTable*: HistoryTable
   continuationHistory*: ContinuationHistory
@@ -34,7 +41,7 @@ type HistoryData* = object
   nonPawnCorrHist*: NonPawnCorrHist
   captureHistory*: CaptureHistoryTable
   pawnHistory*: PawnHistory
-  dominance*: array[DominanceSize, uint8]
+  dominance*: array[DominanceSize, DominanceEntry]
 
 var gHistData* {.threadvar.}: ptr HistoryData
 
@@ -186,24 +193,27 @@ proc prefetchCorrection*(b: Board) {.inline.} =
   corrPrefetch(addr gHistData.nonPawnCorrHist[1][side][
       system.int(b.nonPawnHash[1].uint64 and CorrHistMask)])
 
+func domSig(key: uint64): uint16 {.inline.} = uint16(key shr 48)
+
 proc getDominance*(key: uint64): int {.inline.} =
   if gHistData == nil: return 0
-  system.int(gHistData.dominance[system.int(key and DominanceMask)])
+  let e = addr gHistData.dominance[system.int(key and DominanceMask)]
+  if e.sig != domSig(key): return 0
+  system.int(e.gap)
 
 proc updateDominance*(key: uint64, gap: int) {.inline.} =
   if gHistData == nil: return
-  let idx = system.int(key and DominanceMask)
-  let stored = system.int(gHistData.dominance[idx])
+  let e = addr gHistData.dominance[system.int(key and DominanceMask)]
   let encoded = clamp(gap, 0, 254) + 1
-  if stored == 0:
-    gHistData.dominance[idx] = uint8(encoded)
+  if e.sig == domSig(key) and e.gap != 0:
+    e.gap = uint8((system.int(e.gap) * 3 + encoded + 2) div 4)
   else:
-    gHistData.dominance[idx] = uint8((stored * 3 + encoded) div 4)
+    e.sig = domSig(key)
+    e.gap = uint8(encoded)
 
 proc prefetchDominance*(key: uint64) {.inline.} =
   if gHistData == nil: return
   corrPrefetch(addr gHistData.dominance[system.int(key and DominanceMask)])
-
 proc updateCorrEntry(entry: var int16, newWeight, scaledDiff: int) {.inline.} =
   let old = system.int(entry)
   var update = old * (CorrHistWeightScale - newWeight) + scaledDiff * newWeight
