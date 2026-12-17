@@ -40,6 +40,9 @@ const
   LdseMargin* = 30
   LdseDoubleMargin* = 45
   LdseDoubleDepthOffset* = 3
+  LdseCorrNum* = 2
+  LdseCorrDen* = 1
+  LdseCorrMax* = 96
   # Negative Extension
   SeNegativeExtTtBeta* = 2
   SeRecaptureExt* = 1

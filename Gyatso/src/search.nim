@@ -90,6 +90,9 @@ func hasNonPawnKingPiece(b: Board): bool {.inline.} =
 func isValuableVictim(pt: PieceType): bool {.inline.} =
   pt >= Knight and pt <= Queen
 
+proc ldseCorrAdj(b: Board): int {.inline.} =
+  min(LdseCorrMax, LdseCorrNum * abs(getCorrection(b)) div LdseCorrDen)
+
 proc qSearch*(b: var Board, alpha, beta, ply: int,
               info: var SearchInfo,
               stack: var SearchStack): int =
@@ -473,8 +476,8 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
           singularExtension = min(singularExtension + SeRecaptureExt, SeRecaptureCap)
       elif depth <= LdseMaxDepth and
            not inCheck and
-           staticEval <= alpha - LdseMargin and
-           ttBound == BoundBeta:
+           ttBound == BoundBeta and
+           staticEval <= alpha - LdseMargin + ldseCorrAdj(b):
         singularExtension =
           if not pvNode and
              isQuiet and
