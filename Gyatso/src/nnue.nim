@@ -48,11 +48,11 @@ const
         table
 
 static:
-    doAssert ThreatInputs == 60144
-    doAssert InputBuckets == 16
-    doAssert FT_IN == 12288
-    doAssert NNUE_RAW_BYTES == 32541764
-    doAssert NNUE_FILE_BYTES == 32541824
+    assert ThreatInputs == 60144
+    assert InputBuckets == 16
+    assert FT_IN == 12288
+    assert NNUE_RAW_BYTES == 32541764
+    assert NNUE_FILE_BYTES == 32541824
 
 proc readPairwisePermutation(): array[PAIR_COUNT, int] =
     let values = NNUE_PAIRWISE_PERMUTATION.splitWhitespace()
@@ -184,7 +184,7 @@ proc loadNetworkFromBytes*(net: ptr NNUENetwork, data: string) =
         net.l3Weight[input] = data.readI32(offset)
     net.l3Bias = data.readI32(offset)
 
-    doAssert offset == NNUE_RAW_BYTES
+    assert offset == NNUE_RAW_BYTES
 
     net.l2Int32Safe = true
     for output in 0..<L3_SIZE:
@@ -417,7 +417,7 @@ proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint32,
         elif defined(neon): 16
         else: 4
     const TileSize = TileRegs * CHUNK_SIZE
-    static: doAssert HL mod TileSize == 0
+    static: assert HL mod TileSize == 0
     when not defined(simd):
         var offset = 0
         while offset < HL:
@@ -436,7 +436,7 @@ proc applyThreatRows(net: ptr NNUENetwork, rawAdds, rawSubs: ptr uint32,
                 curr.data[offset + r] = values[r]
             offset += TileSize
     else:
-        static: doAssert TileRegs mod 2 == 0
+        static: assert TileRegs mod 2 == 0
         var base = 0
         while base < HL:
             var regs {.noinit.}: array[TileRegs, VEPI16]
@@ -789,14 +789,14 @@ proc verifyNNUE*(net: ptr NNUENetwork, board: Board, state: var NNUEState) =
         var reference: Accumulator
         net.refreshAccumulatorScratch(board, reference, p)
         for i in 0..<HL:
-            doAssert state.acc[p][ply].data[i] == reference.data[i],
+            assert state.acc[p][ply].data[i] == reference.data[i],
                 $p & " accumulator mismatch at index " & $i &
                 ": incremental=" & $state.acc[p][ply].data[i] &
                 " expected=" & $reference.data[i]
         var threatReference: Accumulator
         net.refreshThreatAccumulator(snapshotThreatPosition(board), threatReference, p)
         for i in 0..<HL:
-            doAssert state.threatAcc[p][ply].data[i] == threatReference.data[i],
+            assert state.threatAcc[p][ply].data[i] == threatReference.data[i],
                 $p & " threat accumulator mismatch at index " & $i &
                 ": incremental=" & $state.threatAcc[p][ply].data[i] &
                 " expected=" & $threatReference.data[i]

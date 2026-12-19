@@ -317,7 +317,7 @@ proc collectNonzeroBlocks(inputs: ptr U8Array, blocks: var array[HL div 4 + 8, u
                           indexLut: ptr U16Array, countLut: ptr U8Array): int =
   var count = 0
   when defined(avx2) or defined(avx512):
-    static: doAssert (HL div 4) mod 8 == 0
+    static: assert (HL div 4) mod 8 == 0
     let zero = mm256_setzero_si256()
     for base in countup(0, HL div 4 - 8, 8):
       let values = mm256_loadu_si256(cast[ptr M256i](addr inputs[base * 4]))

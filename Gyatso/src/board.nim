@@ -481,7 +481,7 @@ proc toFen*(b: Board): string =
   result.add($b.fullmove)
 
 proc makeMove*(b: var Board, m: Move) =
-  doAssert b.histLen < 1024
+  assert b.histLen < 1024
 
   let fromSq = m.fromSq
   let toSq = m.toSq
@@ -633,7 +633,7 @@ proc unmakeMove*(b: var Board, m: Move) =
   b.attackStateValid = undo.attackStateValid
 
 proc makeNullMove*(b: var Board) =
-  doAssert b.histLen < 1024
+  assert b.histLen < 1024
 
   let undo = addr b.history[b.histLen]
   undo.hash             = b.hash
@@ -748,7 +748,7 @@ func isGameOver*(b: var Board): bool =
 
 proc scharnaglToBackrank*(n: uint32): array[8, PieceType] =
   const kN5 = [(0,0),(0,1),(0,2),(0,3),(1,1),(1,2),(1,3),(2,2),(2,3),(3,3)]
-  doAssert n < 960
+  assert n < 960
   for i in 0..7: result[i] = NoPieceType
 
   proc placeNthFree(res: var array[8, PieceType], n: int, pt: PieceType) =
@@ -821,12 +821,12 @@ proc buildFrcBoard(whiteBack, blackBack: array[8, PieceType]): Board =
   updateAttackState(result)
 
 proc fromFrcIndex*(n: uint32): Board =
-  doAssert n < 960
+  assert n < 960
   let back = scharnaglToBackrank(n)
   buildFrcBoard(back, back)
 
 proc fromDfrcIndex*(n: uint32): Board =
-  doAssert n < 960 * 960
+  assert n < 960 * 960
   let whiteBack = scharnaglToBackrank(n mod 960)
   let blackBack  = scharnaglToBackrank(n div 960)
   buildFrcBoard(whiteBack, blackBack)

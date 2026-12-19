@@ -194,7 +194,7 @@ proc workerThread(args: WorkerArgs) {.thread.} =
 
     if vb.buf.len > 0:
       let n = f.writeBuffer(addr vb.buf[0], vb.buf.len)
-      doAssert n == vb.buf.len, "short write — disk full or IO error"
+      assert n == vb.buf.len, "short write — disk full or IO error"
       f.flushFile()
 
     if args.shared.totalPositions[].load(moRelaxed) >= args.shared.targetPositions:

@@ -23,9 +23,9 @@ type
     entries* {.align(ClusterAlign).}: array[EntriesPerCluster, TTEntry]
 
 static:
-  doAssert sizeof(TTEntry) == 16
-  doAssert sizeof(TTCluster) == 64
-  doAssert alignof(TTCluster) == ClusterAlign
+  assert sizeof(TTEntry) == 16
+  assert sizeof(TTCluster) == 64
+  assert alignof(TTCluster) == ClusterAlign
 
 var
   ttTable*:      ptr UncheckedArray[TTCluster] = nil

@@ -13,7 +13,7 @@ type
     extra*:     uint8
 
 static:
-  doAssert sizeof(PackedBoard) == 32, "PackedBoard must be exactly 32 bytes"
+  assert sizeof(PackedBoard) == 32, "PackedBoard must be exactly 32 bytes"
 type
   ViriBuffer* = object
     buf*: seq[byte]

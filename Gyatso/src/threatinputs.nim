@@ -93,7 +93,7 @@ proc initThreatIndex*() =
               uint16(baseIndex)
 
       globalOffset += 2 * ThreatTargetCount[ptOrd] * pieceOffset
-  doAssert globalOffset == ThreatInputs,
+  assert globalOffset == ThreatInputs,
     "Threat index layout must cover exactly 60,144 inputs"
   threatTablesReady = true
 
@@ -176,7 +176,7 @@ proc applyThreatMove*(before: ThreatPosition, b: Board,
 
 proc collectRefreshThreats*(position: ThreatPosition, perspective: Color,
                            output: var array[ThreatBufferSize, uint32]): int =
-  doAssert threatTablesReady, "Call initThreatIndex before collecting threats"
+  assert threatTablesReady, "Call initThreatIndex before collecting threats"
   let kingSq = position.byPiece[makePiece(perspective, King).ord].lsb()
   for attackerOrd in 0..<12:
     let attacker = Piece(attackerOrd)
@@ -194,7 +194,7 @@ proc collectRefreshThreats*(position: ThreatPosition, perspective: Color,
         let index = threatIndex(perspective, kingSq, attacker.color,
           attackerType, fromSq, victim.color, victim.pieceType, targetSq)
         if index != InvalidThreat:
-          doAssert result < output.len,
+          assert result < output.len,
             "Threat feature count exceeds the 384-entry per-perspective buffer"
           output[result] = uint32(index) * uint32(ThreatBufferSize)
           inc result
