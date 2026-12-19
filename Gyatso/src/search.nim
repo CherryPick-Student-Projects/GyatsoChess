@@ -348,6 +348,58 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       else:
         return beta
 
+  # ProbCut
+  let probCutBeta = beta + PcBetaMargin - PcImprovingMargin * ord(improving)
+  if not pvNode and
+     not inCheck and
+     depth >= PcMinDepth and
+     abs(beta) < MateThreshold and
+     abs(probCutBeta) < MateThreshold and
+     not (hasTT and ttDepth >= depth - PcTtDepthOffset and
+          ttScore < probCutBeta):
+    var pcPicker {.noinit.}: MovePicker
+    initMovePicker(pcPicker, addr b, NullMove, ply, -1, -1, -1, -1,
+                   inCheck = false, isQSearch = true,
+                   seeThreshold = probCutBeta - staticEval)
+
+    while true:
+      let m = pcPicker.next()
+      if m == NullMove: break
+      if m == excludedMove: continue
+
+      stack[ply].move = m
+      stack[ply].piece = uint8(ord(b.mailbox[m.fromSq.int]))
+      stack[ply + 1].staticEval = Unknown
+      stack[ply + 1].rawEval = Unknown
+
+      prefetchTT(b.keyAfter(m))
+      nnuePush(b, m, nnue[])
+      b.makeMove(m)
+      prefetchEvalCache(nnue[], cast[system.uint64](b.hash))
+      prefetchCorrection(b)
+
+      var pcScore = -qSearch(b, -probCutBeta, -probCutBeta + 1, ply + 1,
+                             info, stack)
+      if pcScore >= probCutBeta:
+        pcScore = -negamax[false](b, depth - PcSearchDepthSub,
+                                  -probCutBeta, -probCutBeta + 1,
+                                  ply + 1, info, stack,
+                                  cutnode = not cutnode)
+
+      b.unmakeMove(m)
+      nnuePop(nnue[])
+
+      if stopFlag != nil and stopFlag[].load(moAcquire):
+        return 0
+
+      if pcScore >= probCutBeta:
+        if not isSingularSearch:
+          let pcEval = if stack[ply].rawEval == Unknown: NoEval
+                       else: int16(stack[ply].rawEval)
+          storeTT(hashVal, m, pcScore.int16, (depth - PcStoreDepthSub).int8,
+                  BoundBeta, ply, pcEval, wasPV)
+        return pcScore
+
   let prevPiece = if ply > 0: system.int(stack[ply - 1].piece) else: -1
   let prevToSq = if ply > 0: stack[ply - 1].move.histToSq.int else: -1
   let prev2Piece = if ply >= 2 and stack[ply - 2].move != NullMove: system.int(stack[ply -
