@@ -15,6 +15,9 @@ const
   # TT-PV adjustments
   TtPvRfpMargin* = 25
   TtPvLmrReduction* = 1
+  # LMR hindsight
+  LmrHindsightMinReduction* = 3
+  LmrHindsightEvalMargin* = 0
   FpDepth* = 8
   FpMarginConst* = 75
   FpMarginScale* = 75

@@ -25,6 +25,7 @@ type
     piece*: uint8
     staticEval*: int
     rawEval*: int
+    reduction*: int
 
   SearchStack* = array[MaxPly + 2, SearchStackEntry]
 
@@ -285,6 +286,14 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       improving = improvement > 0
     else:
       improving = true # no prior data — assume improving
+
+  # LMR hindsight
+  if ply >= 1 and
+     stack[ply - 1].reduction >= LmrHindsightMinReduction and
+     staticEval != Unknown and
+     stack[ply - 1].staticEval != Unknown and
+     staticEval + stack[ply - 1].staticEval < LmrHindsightEvalMargin:
+    inc depth
 
   # Reverse Futility Pruning (RFP)
   if not pvNode and
@@ -568,9 +577,10 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       let reducedDepth = if reduction > 0: max(1, newDepth - reduction)
                          else: newDepth
 
-      # Null-window search
+      stack[ply].reduction = newDepth - reducedDepth
       score = -negamax[false](b, reducedDepth, -curAlpha - 1, -curAlpha, ply +
           1, info, stack, cutnode = not cutnode)
+      stack[ply].reduction = 0
 
       # Re-search at full depth if LMR raised alpha
       if reduction > 0 and score > curAlpha:
@@ -733,6 +743,7 @@ proc iterativeDeepening*(b: var Board, info: var SearchInfo): (Move, int) =
     stack[i].piece = 0'u8
     stack[i].staticEval = Unknown
     stack[i].rawEval = Unknown
+    stack[i].reduction = 0
 
   # aspirationScore seeds the windows for depth >= AspMinDepth
   var aspirationScore = bestScore
