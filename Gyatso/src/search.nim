@@ -367,13 +367,13 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
 
   # ProbCut
   let probCutBeta = beta + PcBetaMargin - PcImprovingMargin * ord(improving)
-  if not pvNode and
+  if ply > 0 and
      not inCheck and
      depth >= PcMinDepth and
      abs(beta) < MateThreshold and
-     abs(probCutBeta) < MateThreshold and
-     not (hasTT and ttDepth >= depth - PcTtDepthOffset and
-          ttScore < probCutBeta):
+     not (hasTT and ttScore < probCutBeta):
+    let probCutDepth = max(0, depth - PcSearchDepthSub)
+
     var pcPicker {.noinit.}: MovePicker
     initMovePicker(pcPicker, addr b, NullMove, ply, -1, -1, -1, -1,
                    inCheck = false, isQSearch = true,
@@ -397,8 +397,8 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
 
       var pcScore = -qSearch(b, -probCutBeta, -probCutBeta + 1, ply + 1,
                              info, stack)
-      if pcScore >= probCutBeta:
-        pcScore = -negamax[false](b, depth - PcSearchDepthSub,
+      if probCutDepth > 0 and pcScore >= probCutBeta:
+        pcScore = -negamax[false](b, probCutDepth,
                                   -probCutBeta, -probCutBeta + 1,
                                   ply + 1, info, stack,
                                   cutnode = not cutnode)
@@ -413,9 +413,11 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
         if not isSingularSearch:
           let pcEval = if stack[ply].rawEval == Unknown: NoEval
                        else: int16(stack[ply].rawEval)
-          storeTT(hashVal, m, pcScore.int16, (depth - PcStoreDepthSub).int8,
+          storeTT(hashVal, m, pcScore.int16, (probCutDepth + 1).int8,
                   BoundBeta, ply, pcEval, wasPV)
-        return pcScore
+        if abs(pcScore) >= MateThreshold:
+          return pcScore
+        return pcScore - (probCutBeta - beta)
 
   let prevPiece = if ply > 0: system.int(stack[ply - 1].piece) else: -1
   let prevToSq = if ply > 0: stack[ply - 1].move.histToSq.int else: -1
