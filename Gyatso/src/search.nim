@@ -295,6 +295,14 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
      staticEval + stack[ply - 1].staticEval < LmrHindsightEvalMargin:
     inc depth
 
+  if not inCheck and
+     depth >= HindsightReduceMinDepth and
+     ply >= 1 and
+     stack[ply - 1].reduction >= HindsightReduceMinReduction and
+     stack[ply - 1].staticEval != Unknown and
+     staticEval + stack[ply - 1].staticEval > HindsightReduceEvalMargin:
+    dec depth
+
   # Reverse Futility Pruning (RFP)
   if not pvNode and
      not inCheck and

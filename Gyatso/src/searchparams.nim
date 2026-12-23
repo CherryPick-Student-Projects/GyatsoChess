@@ -18,6 +18,9 @@ const
   # LMR hindsight
   LmrHindsightMinReduction* = 3
   LmrHindsightEvalMargin* = 0
+  HindsightReduceMinReduction* = 1
+  HindsightReduceMinDepth* = 2
+  HindsightReduceEvalMargin* = 96
   FpDepth* = 8
   FpMarginConst* = 75
   FpMarginScale* = 75
