@@ -570,11 +570,8 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
     prefetchEvalCache(nnue[], cast[system.uint64](b.hash))
     prefetchCorrection(b)
 
-    # Check Extension and Singular Extension
-    let givesCheck = not b.checkers.isEmpty
-    let checkExtension = if givesCheck and depth >= 1 and ply < MaxPly - 1: 1 else: 0
-    let extension = checkExtension + singularExtension
-    let newDepth = depth - 1 + extension
+    # Apply Singular Extension
+    let newDepth = depth - 1 + singularExtension
 
     var score = -Infinity
 
