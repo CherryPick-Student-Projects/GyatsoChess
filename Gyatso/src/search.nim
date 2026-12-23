@@ -249,15 +249,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
 
   let inCheck = not b.checkers.isEmpty
 
-  # Internal Iterative Reduction (IIR)
   var depth = depth
-  if depth >= IirMinDepth and ttMove == NullMove and not inCheck and
-      not isSingularSearch:
-    dec depth
-
-  if depth >= IirShallowTtMinDepth and not inCheck and not isSingularSearch and
-      hasTT and ttDepth < depth - IirShallowTtMargin:
-    depth -= IirShallowTtReductionNum
 
   if depth <= 0:
     return qSearch(b, alpha, beta, ply, info, stack)
@@ -302,6 +294,15 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
      stack[ply - 1].staticEval != Unknown and
      staticEval + stack[ply - 1].staticEval > HindsightReduceEvalMargin:
     dec depth
+
+  # Internal Iterative Reduction (IIR)
+  if depth >= IirMinDepth and ttMove == NullMove and not inCheck and
+      not isSingularSearch:
+    dec depth
+
+  if depth >= IirShallowTtMinDepth and not inCheck and not isSingularSearch and
+      hasTT and ttDepth < depth - IirShallowTtMargin:
+    depth -= IirShallowTtReductionNum
 
   # Reverse Futility Pruning (RFP)
   if not pvNode and
