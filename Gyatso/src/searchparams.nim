@@ -15,6 +15,7 @@ const
   # TT-PV adjustments
   TtPvRfpMargin* = 25
   TtPvLmrReduction* = 1
+  CutNodeHistPenalty* = 4
   # LMR hindsight
   LmrHindsightMinReduction* = 3
   LmrHindsightEvalMargin* = 0

@@ -707,13 +707,14 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
               let historyDepth = depth + (if not inCheck and staticEval <= alpha: 1 else: 0)
               let bonus = getBonus(historyDepth)
               let malus = -bonus
-              updateHistory(b, m, bonus)
+              let bestBonus = max(0, bonus - CutNodeHistPenalty * ord(cutnode))
+              updateHistory(b, m, bestBonus)
               if prevPiece >= 0:
                 let curPiece = system.int(stack[ply].piece)
                 let curToSq = histToSqInt
-                updateContHist(prevPiece, prevToSq, curPiece, curToSq, bonus)
+                updateContHist(prevPiece, prevToSq, curPiece, curToSq, bestBonus)
                 if prev2Piece >= 0:
-                  updateContHist2(prev2Piece, prev2ToSq, curPiece, curToSq, bonus)
+                  updateContHist2(prev2Piece, prev2ToSq, curPiece, curToSq, bestBonus)
                 for i in 0 ..< triedQuietsLen:
                   if triedQuiets[i] != m:
                     updateHistory(b, triedQuiets[i], malus)
