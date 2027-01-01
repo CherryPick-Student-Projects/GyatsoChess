@@ -30,6 +30,7 @@ type HistoryData* = object
   continuationHistory2*: ContinuationHistory
   pawnCorrHist*: PawnCorrHist
   nonPawnCorrHist*: NonPawnCorrHist
+  continuationCorrHist*: ContinuationHistory
   captureHistory*: CaptureHistoryTable
   pawnHistory*: PawnHistory
 
@@ -169,6 +170,11 @@ proc getNonPawnCorrection*(b: Board): int {.inline.} =
 proc getCorrection*(b: Board): int {.inline.} =
   getPawnCorrection(b) + getNonPawnCorrection(b)
 
+proc getContinuationCorrection*(piece, toSq, prevPiece, prevToSq: int): int {.inline.} =
+  if gHistData == nil: return 0
+  system.int(gHistData.continuationCorrHist[prevPiece][prevToSq][piece][toSq]) div
+    (2 * CorrHistGrain)
+
 func corrPrefetch(p: pointer) {.importc: "__builtin_prefetch", nodecl, inline.}
 
 proc prefetchCorrection*(b: Board) {.inline.} =
@@ -210,3 +216,11 @@ proc updateNonPawnCorrection*(b: Board, depth, diff: int) {.inline.} =
 proc updateCorrection*(b: Board, depth, diff: int) {.inline.} =
   updatePawnCorrection(b, depth, diff)
   updateNonPawnCorrection(b, depth, diff)
+
+proc updateContinuationCorrection*(piece, toSq, prevPiece, prevToSq, depth,
+                                   diff: int) {.inline.} =
+  if gHistData == nil: return
+  let newWeight = min(16, 1 + depth)
+  let scaledDiff = clamp(diff, -1000, 1000) * CorrHistGrain
+  updateCorrEntry(gHistData.continuationCorrHist[prevPiece][prevToSq][piece][toSq],
+                  newWeight, scaledDiff)

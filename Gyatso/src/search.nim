@@ -91,6 +91,24 @@ func hasNonPawnKingPiece(b: Board): bool {.inline.} =
 func isValuableVictim(pt: PieceType): bool {.inline.} =
   pt >= Knight and pt <= Queen
 
+proc hasContinuationCorrection(stack: var SearchStack, ply: int): bool {.inline.} =
+  ply >= 2 and stack[ply - 1].move != NullMove and stack[ply - 2].move != NullMove
+
+proc searchCorrection(b: Board, stack: var SearchStack, ply: int): int {.inline.} =
+  result = getCorrection(b)
+  if hasContinuationCorrection(stack, ply):
+    result += getContinuationCorrection(system.int(stack[ply - 1].piece),
+      stack[ply - 1].move.histToSq.int, system.int(stack[ply - 2].piece),
+      stack[ply - 2].move.histToSq.int)
+
+proc updateSearchCorrection(b: Board, stack: var SearchStack, ply, depth,
+                            diff: int) {.inline.} =
+  updateCorrection(b, depth, diff)
+  if hasContinuationCorrection(stack, ply):
+    updateContinuationCorrection(system.int(stack[ply - 1].piece),
+      stack[ply - 1].move.histToSq.int, system.int(stack[ply - 2].piece),
+      stack[ply - 2].move.histToSq.int, depth, diff)
+
 proc qSearch*(b: var Board, alpha, beta, ply: int,
               info: var SearchInfo,
               stack: var SearchStack): int =
@@ -120,7 +138,7 @@ proc qSearch*(b: var Board, alpha, beta, ply: int,
   if not inCheckQ:
     let rawQEval = evaluate(b, nnue[])
     rawEval = int16(rawQEval)
-    let standPat = clamp(rawQEval + getCorrection(b), -MateThreshold + 1,
+    let standPat = clamp(rawQEval + searchCorrection(b, stack, ply), -MateThreshold + 1,
                          MateThreshold - 1)
     bestScore = standPat
     if standPat >= beta:
@@ -290,7 +308,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
     let raw = if ttEval != NoEval: system.int(ttEval)
               else: evaluate(b, nnue[])
     stack[ply].rawEval = raw
-    let corr = getCorrection(b)
+    let corr = searchCorrection(b, stack, ply)
     stack[ply].staticEval = clamp(raw + corr, -MateThreshold + 1,
         MateThreshold - 1)
   let staticEval = stack[ply].staticEval
@@ -740,7 +758,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
             # Update correction history on beta cutoff
             if not inCheck and isQuiet and abs(score) <
                 MateThreshold and score > staticEval:
-              updateCorrection(b, depth, score - staticEval)
+              updateSearchCorrection(b, stack, ply, depth, score - staticEval)
           return bestScore
 
     # Record tried quiet/capture moves that did not cause a cutoff
@@ -770,7 +788,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
        abs(bestScore) < MateThreshold and
        (bestMove == NullMove or isQuietMove(b, bestMove)) and
        not (bound == BoundAlpha and bestScore >= staticEval):
-      updateCorrection(b, depth, bestScore - staticEval)
+      updateSearchCorrection(b, stack, ply, depth, bestScore - staticEval)
   return bestScore
 
 proc elapsedMs(info: SearchInfo): int64 {.inline.} =
