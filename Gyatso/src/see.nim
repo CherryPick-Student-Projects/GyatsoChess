@@ -85,16 +85,10 @@ proc see*(b: Board, m: Move, threshold: int = 0): bool =
                     b.pieces(Queen,  White) or b.pieces(Queen,  Black)
   # In most positions nothing is pinned; skip the king-ray computation.
   var allowed = AllSquares
-  if not (b.pinHV or b.pinD12).isEmpty:
-    let whiteKingSq = b.kingSquare(White)
-    let blackKingSq = b.kingSquare(Black)
-    let whiteKingRay = rayBetween(whiteKingSq, sq) or sq.bit
-    let blackKingRay = rayBetween(blackKingSq, sq) or sq.bit
-    allowed = not (b.pinHV or b.pinD12) or
-              (b.pinHV and whiteKingRay) or
-              (b.pinD12 and whiteKingRay) or
-              (b.pinHV and blackKingRay) or
-              (b.pinD12 and blackKingRay)
+  let pinned = (b.pinHV or b.pinD12) and b.byColor[b.stm.ord]
+  if not pinned.isEmpty:
+    let kingRay = rayBetween(b.kingSquare(b.stm), sq) or sq.bit
+    allowed = not (pinned and not kingRay)
 
   var attackers = b.attackersTo(sq, occ) and allowed
 
