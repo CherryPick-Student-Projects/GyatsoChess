@@ -104,8 +104,8 @@ type MovePicker* = object
   noisyMoves:      MoveList
   noisyScores:     array[256, int32]
   noisyCur:        int
-  badMoves:        array[64, Move]
-  badScores:       array[64, int32]
+  badMoves:        array[256, Move]
+  badScores:       array[256, int32]
   badCount:        int
   badCur:          int
   quietMoves:      MoveList
@@ -254,7 +254,7 @@ proc next*(picker: var MovePicker): Move {.inline.} =
         if see(b[], m, picker.seeThreshold):
           return m
         else:
-          if picker.badCount < 64:
+          if picker.badCount < picker.badMoves.len:
             picker.badMoves[picker.badCount]  = m
             picker.badScores[picker.badCount] = picker.noisyScores[picker.noisyCur - 1]
             inc picker.badCount
