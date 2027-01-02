@@ -262,7 +262,7 @@ proc negamax*[pvNode: static bool](b: var Board, depth, alpha, beta, ply: int,
       return ttScore
     elif ttBound == BoundBeta and ttScore >= beta:
       # TT-Hit History Reward
-      if ttMove != NullMove and isQuietMove(b, ttMove):
+      if isTTMoveLegal(b, ttMove) and isQuietMove(b, ttMove):
         let ttBonus = getBonus(depth) div 2
         b.ensureAttackState()  # history is indexed by threatened squares
         updateHistory(b, ttMove, ttBonus)
