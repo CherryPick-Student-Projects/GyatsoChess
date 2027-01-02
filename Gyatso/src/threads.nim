@@ -24,6 +24,7 @@ type
     helpersRunning*:   int
     threadsAlive*:     bool
     searchGeneration*: int
+    syncInitialized*:  bool
 
 var gThreadPool*: ThreadPool
 
@@ -57,27 +58,32 @@ proc threadEntry(td: ptr ThreadData) {.thread.} =
       signal(gThreadPool.doneCond)
     release(gThreadPool.poolLock)
 
-proc destroyThreadPool*() =
-  if gThreadPool.threadCount == 0: return
+proc destroyThreadPool*(deinitSync: bool = false) =
+  if gThreadPool.threadCount > 0:
+    # Signal helpers to exit.
+    acquire(gThreadPool.poolLock)
+    gThreadPool.threadsAlive = false
+    broadcast(gThreadPool.startCond)
+    release(gThreadPool.poolLock)
 
-  # Signal helpers to exit.
-  acquire(gThreadPool.poolLock)
-  gThreadPool.threadsAlive = false
-  broadcast(gThreadPool.startCond)
-  release(gThreadPool.poolLock)
+    # Join all helper threads
+    for i in 1 ..< gThreadPool.threadCount:
+      if gThreadPool.threads[i] != nil:
+        joinThread(gThreadPool.threads[i].nativeThread)
+        deallocShared(gThreadPool.threads[i])
+        gThreadPool.threads[i] = nil
 
-  # Join all helper threads
-  for i in 1 ..< gThreadPool.threadCount:
-    if gThreadPool.threads[i] != nil:
-      joinThread(gThreadPool.threads[i].nativeThread)
-      deallocShared(gThreadPool.threads[i])
-      gThreadPool.threads[i] = nil
+    if gThreadPool.threads[0] != nil:
+      deallocShared(gThreadPool.threads[0])
+      gThreadPool.threads[0] = nil
 
-  if gThreadPool.threads[0] != nil:
-    deallocShared(gThreadPool.threads[0])
-    gThreadPool.threads[0] = nil
+    gThreadPool.threadCount = 0
 
-  gThreadPool.threadCount = 0
+  if deinitSync and gThreadPool.syncInitialized:
+    deinitCond(gThreadPool.startCond)
+    deinitCond(gThreadPool.doneCond)
+    deinitLock(gThreadPool.poolLock)
+    gThreadPool.syncInitialized = false
 
 proc initThreadPool*(requestedCount: int) =
 
@@ -85,9 +91,11 @@ proc initThreadPool*(requestedCount: int) =
 
   let count = max(1, min(requestedCount, MaxSearchThreads))
 
-  initLock(gThreadPool.poolLock)
-  initCond(gThreadPool.startCond)
-  initCond(gThreadPool.doneCond)
+  if not gThreadPool.syncInitialized:
+    initLock(gThreadPool.poolLock)
+    initCond(gThreadPool.startCond)
+    initCond(gThreadPool.doneCond)
+    gThreadPool.syncInitialized = true
 
   gThreadPool.threadsAlive     = true
   gThreadPool.searchGeneration = 0

@@ -264,11 +264,6 @@ proc next*(picker: var MovePicker): Move {.inline.} =
       else:
         picker.stage = StageGenQuiets
 
-      if picker.isQSearch and picker.skipQuietsMark:
-        picker.stage = StageDone
-      else:
-        picker.stage = StageGenQuiets
-
     of StageGenQuiets:
       if picker.skipQuietsMark:
         picker.stage = if picker.isQSearch: StageDone else: StageBadNoisies
