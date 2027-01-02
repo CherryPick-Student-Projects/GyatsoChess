@@ -256,6 +256,8 @@ proc handleGo(line: string, b: Board) =
   t0.info.stopFlag     = addr gThreadPool.stopFlag
   t0.info.depthCompleted = 0
   t0.info.score        = 0
+  t0.info.completedMove = NullMove
+  t0.info.completedPVLen = 0
   zeroMem(addr t0.stack, sizeof(SearchStack))
 
   discard iterativeDeepening(t0.board, t0.info)
